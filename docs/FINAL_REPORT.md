@@ -17,7 +17,8 @@
 - **M4 Transactions & Recovery (Fully Integrated with M1/M2):** `MediaDatabase.tx_begin()` / `tx_read()` / `tx_write()` / `tx_delete()` / `tx_commit()` / `tx_abort()` / `tx_crash()` / `tx_recover()` connect `MVCCStore`, optional Strict 2PL `LockManager` (with DFS wait-for-graph deadlock detection and youngest-victim abort), and durable `WALRecoveryEngine` (`wal.jsonl` + SHA-256 `AuditLog`). On commit or ARIES recovery, `_materialize_records()` atomically updates `RowStore`, `ColumnStore`, and all registered `BPlusTree`/`LSMTree` indexes so committed and recovered updates are immediately visible via `select()`, `sql()`, `query_safe()`, and `columns.scan()` **even after full close and reopen**.
 - **M5 Distributed Layer (Real Shard Storage + Honest Simulation Boundaries):** `RangePartitioner`, `HashPartitioner`, and `ConsistentHashRing` (with virtual nodes and replica preference lists); deterministic **Raft** consensus; **Two-Phase Commit (2PC)** integrated directly with real on-disk `MediaDatabase` shards via `MediaDBShardParticipant`; persistent fixed-dimensional **exact top-k vector-search baseline** (`cosine` and `euclidean`); and `ShardedMediaCluster` uniting them.
 - **M6 Integration:** `tests/test_e2e.py`, `run_all.py`, reproducible 5-run benchmarks (`results/`), and this formal report.
-- **Explicitly Excluded:** Frontend UI, external DBMS libraries, and the optional M7 bonus (ANN/HNSW/IVF/embeddings).
+- **Optional Bonus M7 (up to +2 marks):** Disclosed local deterministic embedding pipeline (`mediadb-hash-ngram-v1`), persistent `IVFIndex` approximate nearest-neighbor index (`nlist=8`, spherical k-means), hybrid structured-filter + semantic ranking (`MediaDatabase.hybrid_search()`), automatic index sync on `tx_commit`/`tx_recover`, and Recall@k vs latency/QPS/build-time/size evaluation (embedding time measured separately from retrieval time).
+- **Explicitly Excluded:** Frontend UI, GUI, Docker, and external DBMS/ML libraries.
 
 ---
 
@@ -66,7 +67,8 @@
 | **M3 Query Processing** | `mediadb/query.py` | `MediaAsset` ORM + `MediaSession` role auth (`viewer`/`analyst`/`admin`), `parse_safe_select` + `bind_params` (rejects `;`, `--`, `/* */`, unknown columns), Volcano (`Scan`/`Filter`/`Project`) and batch (`VectorScan`/`VectorFilter`/`VectorProject`), `nested_loop_join`, `hash_join`, `sort_merge_join`, Lab 6 `choose_scan_plan` & `choose_join_plan`, `format_plan` ASCII tree, `TPCHDataset` (`Q1`, `Q3`, `Q6`). |
 | **M4 Transactions & Recovery** | `mediadb/transactions.py`, `mediadb/database.py` | `MVCCStore` (immutable `Version` lists, tombstones, `READ_COMMITTED`/`REPEATABLE_READ`/`SERIALIZABLE`), `LockManager` (S/X locks, `threading.Condition`, DFS `find_cycle`, youngest-victim abort), `WALRecoveryEngine` (`wal.jsonl`, `pages.json`, `master.json`, `audit.jsonl`, fuzzy checkpoints, `SimulatedCrash`, ARIES Analysis/Redo/Undo + CLRs + `undo_limit`), integrated into `MediaDatabase.tx_*` with atomic `_materialize_records()`. |
 | **M5 Distributed Layer** | `mediadb/distributed.py` | `RangePartitioner`, `HashPartitioner`, `ConsistentHashRing` (BLAKE2b 64-bit, vnodes, `preference_list`), `RaftCluster`/`RaftNode`, `TwoPhaseCommitCoordinator`, **`MediaDBShardParticipant`** (wraps real `MediaDatabase` shards with durable `2pc_participant.jsonl`), `VectorStore` (persistent exact top-k `cosine` & `euclidean`), `ShardedMediaCluster`. |
-| **M6 Integration** | `run_all.py`, `tests/test_e2e.py`, `scripts/benchmark.py` | Unified single-command runner, E2E test with restart & real cross-shard 2PC, 5-run benchmark suite exporting CSV/JSON/SVG. |
+| **M6 Integration** | `run_all.py`, `demo.py`, `tests/test_e2e.py`, `scripts/benchmark.py` | Unified single-command runner, interactive terminal demo menu (M1–M6 + Bonus + Run All), E2E test with restart & real cross-shard 2PC, 5-run benchmark suite exporting CSV/JSON/SVG. |
+| **Bonus M7 (Optional)** | `mediadb/ann.py`, `tests/test_ann_bonus.py` | Disclosed deterministic lexical embedding pipeline (`mediadb-hash-ngram-v1`, word unigrams + char trigrams, L2-normalized), persistent `IVFIndex` (spherical k-means + `upsert`/`delete`/`save`/`load`), hybrid SQL-filter + cosine ranking (`db.hybrid_search()`). |
 
 ---
 
@@ -122,7 +124,24 @@ Raw records: [results/raw_trials.csv](../results/raw_trials.csv) · Aggregates: 
   - Common `media_type = 'video'`: chose `SeqScan` (`est_rows=200`, `est_cost=36.0`, measured seq `2.4098 ms` vs index `1.6275 ms` — illustrates why cost units are relative estimates rather than exact ms, especially with a hot cache).
 - **Consistent Hashing vs. Hash Modulo Rebalance (2,000 keys, 4 → 5 shards):** `17.35%` moved vs `79.90%` moved.
 - **Raft Failover Election Latency:** `277` simulated clock ticks (with `election_timeout=(150, 300)`).
-- **Automated Test Suite:** `python3 -m unittest discover -s tests -v` → **35 / 35 passing** in `0.307 s`.
+- **Automated Test Suite:** `python3 -m unittest discover -s tests -v` → **38 / 38 passing** in `0.408 s` (includes 3 Bonus M7 tests).
+
+### Optional Bonus M7 Evaluation (600 records, `dim=24`, `nlist=8`, seed `302`)
+- **Embedding model (disclosed local baseline):** `mediadb-hash-ngram-v1` (deterministic signed feature-hashing over word unigrams + char trigrams; zero external downloads/APIs).
+- **Separated timings:** Embedding generation = **`49.4528 ms`** (600 records) · IVF build = **`63.8152 ms`** · Serialized index size = **`256,405 bytes`**.
+- **Timed 5-run comparison (4 queries, `k=10`):** Exact cosine = **`4.813 ms`** vs IVF (`nprobe=2`) = **`1.493 ms`** (**~3.2× faster**).
+- **Hybrid Search (`category = 'education'`, ~25% selectivity, `k=5`, `nprobe=4`):** `Recall@5 = 0.75`.
+
+| `k` | `nprobe` | `Recall@k` | Latency (4q, ms) | Throughput (QPS) | Avg Distances (Exact = 600) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 5 | 1 | 0.65 | 0.9202 | 4,347.0 | 107.8 |
+| 5 | 2 | 0.90 | 1.4525 | 2,753.8 | 185.5 |
+| 5 | 4 | 1.00 | 2.8754 | 1,391.1 | 367.8 |
+| 5 | 8 | 1.00 | 4.9441 | 809.0 | 608.0 |
+| 10 | 1 | 0.70 | 0.8512 | 4,699.0 | 107.8 |
+| 10 | 2 | 0.95 | 1.5641 | 2,557.4 | 185.5 |
+| 10 | 4 | 1.00 | 2.8858 | 1,386.1 | 367.8 |
+| 10 | 8 | 1.00 | 4.8042 | 832.6 | 608.0 |
 
 ---
 
@@ -179,7 +198,9 @@ Raw records: [results/raw_trials.csv](../results/raw_trials.csv) · Aggregates: 
 | **M6 (10)** | Integrated end-to-end system | 3 | `run_all.py`, `tests/test_e2e.py`, `MediaDatabase` | `test_full_pipeline_m1_through_m6` (restart + real shard 2PC) |
 | **M6** | Reproducibility | 2 | `README.md`, `run_all.py`, `scripts/benchmark.py` | Clean single-command run, zero external deps |
 | **M6** | Formal report | 3 | `docs/FINAL_REPORT.md` | This document with verified metrics & honest limits |
-| **M6** | Final demonstration | 2 | `run_all.py` live output | Full M1–M6 trace printed on every run |
+| **M6** | Final demonstration | 2 | `run_all.py`, `demo.py`, `docs/DISCUSSION_GUIDE_AR.md` | Interactive menu (M1–M6 + Bonus + Run All) verified |
+| **Bonus (+2)** | Embeddings & ANN index (`IVF`) | +1 | `mediadb/ann.py` (`embed_record`, `IVFIndex`) | `test_embedding_pipeline_provenance_and_determinism`, `test_ivf_recall_persistence_and_updates` |
+| **Bonus (+2)** | Hybrid search & Recall@k eval | +1 | `db.hybrid_search()`, `scripts/benchmark.py` (`m7_*`) | `test_hybrid_search_filters_and_matches_exact`, `Recall@10=0.95` @ `nprobe=2` (**~3.2× faster** than exact) |
 
 ---
 
@@ -207,6 +228,8 @@ Recorded from the repository's Git commit history (`git log --format="%h %an <%a
 
 ```bash
 python3 run_all.py
+python3 demo.py                    # interactive menu (M1-M6, Bonus, Run All)
+python3 demo.py --choice all       # non-interactive walkthrough of every section
 python3 -m unittest discover -s tests -v
 python3 scripts/benchmark.py --records 600 --runs 5 --out results
 python3 -m mediadb --db demo_database demo

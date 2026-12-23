@@ -30,6 +30,7 @@ from .distributed import (
     VectorStore,
     ShardedMediaCluster,
 )
+from .ann import IVFIndex, MODEL_NAME, embed_text, embed_record, recall_at_k
 
 __all__ = [
     "MediaDatabase", "SCHEMA",
@@ -44,4 +45,5 @@ __all__ = [
     "RangePartitioner", "HashPartitioner", "ConsistentHashRing",
     "RaftCluster", "Participant", "MediaDBShardParticipant", "TwoPhaseCommitCoordinator",
     "VectorStore", "ShardedMediaCluster",
+    "IVFIndex", "MODEL_NAME", "embed_text", "embed_record", "recall_at_k",
 ]

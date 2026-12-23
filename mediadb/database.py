@@ -218,6 +218,53 @@ class MediaDatabase:
                 idx.flush()
                 new_indexes[field] = idx
         self.indexes = new_indexes
+        # 4. Keep optional Bonus IVF vector index synchronized if present on disk.
+        ivf_path = self.root / "ivf_index.json"
+        if hasattr(self, "_ivf") or ivf_path.exists():
+            dim = self._ivf.dim if hasattr(self, "_ivf") else 32
+            nlist = self._ivf.nlist if hasattr(self, "_ivf") else 8
+            self.build_ivf_index(dim=dim, nlist=nlist)
+
+    def build_ivf_index(self, dim: int = 32, nlist: int = 8, seed: int = 302):
+        """Bonus (M7): Embed stored records and persist an IVF ANN index on disk."""
+        from .ann import IVFIndex, embed_record
+
+        rows = [row for _, row in self.rows.scan()]
+        vecs = {r["media_id"]: embed_record(r, dim=dim)["vector"] for r in rows}
+        meta = {r["media_id"]: r for r in rows}
+        self._ivf = IVFIndex(dim=dim, nlist=nlist, seed=seed).build(vecs, meta)
+        self._ivf.save(self.root / "ivf_index.json")
+        return self._ivf
+
+    def hybrid_search(
+        self,
+        query_text: str,
+        *,
+        k: int = 5,
+        nprobe: int = 4,
+        filters: dict | None = None,
+        min_size_bytes: int | None = None,
+        exact: bool = False,
+    ) -> list[dict]:
+        """Bonus (M7): Hybrid structured-filter + semantic similarity search over stored rows."""
+        from .ann import IVFIndex, embed_text
+
+        ivf_path = self.root / "ivf_index.json"
+        if not hasattr(self, "_ivf"):
+            if ivf_path.exists():
+                self._ivf = IVFIndex.load(ivf_path)
+            else:
+                self.build_ivf_index()
+        qvec = embed_text(query_text, dim=self._ivf.dim)
+        hits = self._ivf.hybrid_search(
+            qvec, k=k, nprobe=nprobe, filters=filters, min_size_bytes=min_size_bytes, exact=exact
+        )
+        results = []
+        for mid, score in hits:
+            rows = self.select("media_id", mid, use_index=True)
+            if rows:
+                results.append({"score": round(score, 4), "record": rows[0]})
+        return results
 
     def tx_begin(self, isolation: str = "REPEATABLE_READ", user: str = "app", *, locking: bool = False) -> int:
         """Start an integrated transaction across MVCC, WAL, and optional Strict 2PL LockManager.

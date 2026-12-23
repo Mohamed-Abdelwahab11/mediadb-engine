@@ -13,9 +13,18 @@ python run_all.py        # or: python3 run_all.py
 ```
 
 This runs:
-1. All **33 automated tests** (M1–M6 unit, concurrency, recovery, distributed, and end-to-end integration tests).
-2. Full **reproducible benchmarks** (5 runs per experiment, seed `302`), exporting `results/summary.json`, `results/raw_trials.csv`, and `results/benchmark_chart.svg`.
-3. The **integrated M1–M6 demonstration** (storage, indexes, ORM, injection rejection, cost-based scan/join plans, TPC-H Q1/Q3/Q6, MVCC conflicts, ARIES crash recovery, Raft leader election, 2PC, failover reads, and exact vector search).
+1. All **38 automated tests** (M1–M6 mandatory + Bonus M7 unit, concurrency, recovery, distributed, ANN, hybrid search, and end-to-end integration tests).
+2. Full **reproducible benchmarks** (5 runs per experiment, seed `302`), exporting `results/summary.json`, `results/raw_trials.csv`, and `results/benchmark_chart.svg` (including Bonus M7 Recall@k vs latency sweep).
+3. The **integrated M1–M6 demonstration**.
+
+For the **interactive live demonstration menu** (M1, M2, M3, M4, M5, M6, Bonus, Run All):
+
+```bash
+python3 demo.py                  # interactive menu
+python3 demo.py --choice all     # run every section sequentially
+```
+
+See also: **[Egyptian Arabic Discussion Guide](docs/DISCUSSION_GUIDE_AR.md)** and **[Final Technical Report](docs/FINAL_REPORT.md)**.
 
 ## Features by Milestone
 
@@ -26,9 +35,8 @@ This runs:
 | **M3 — Query Processing** | `mediadb/query.py` | `MediaAsset` ORM + role-based `MediaSession`, injection-safe parameterized SQL parser, Volcano & vectorized batch operators, `nested_loop` / `hash` / `sort_merge` joins, Lab 6 cost-based optimizer (MCV selectivity), ASCII plan visualization, TPC-H subset (`Q1`, `Q3`, `Q6`) |
 | **M4 — Transactions & Recovery** | `mediadb/transactions.py` | Thread-safe `MVCCStore` (`READ_COMMITTED`, `REPEATABLE_READ` w/ first-committer-wins, `SERIALIZABLE` w/ read-set validation), `LockManager` (S/X locks + DFS wait-for cycle detection & victim abort), persistent `WALRecoveryEngine` (`wal.jsonl`, fuzzy checkpoints, steal/no-force ARIES + CLRs + SHA-256 `AuditLog`) |
 | **M5 — Distributed Layer** | `mediadb/distributed.py` | `RangePartitioner`, `HashPartitioner`, `ConsistentHashRing` (vnodes + replica preference lists), `RaftCluster` (election, AppendEntries, majority commit, leases, partition/heal), `TwoPhaseCommitCoordinator` (presumed abort + crash recovery), persistent exact top-k `VectorStore` (`cosine` & `euclidean`), `ShardedMediaCluster` |
-| **M6 — Integration** | `mediadb/database.py`, `run_all.py`, `docs/FINAL_REPORT.md` | Unified `MediaDatabase` integration hooks, E2E test (`tests/test_e2e.py`), reproducible benchmarks, formal technical report |
-
-*(Optional M7 bonus — ANN/HNSW/IVF/embeddings — is intentionally excluded.)*
+| **M6 — Integration** | `mediadb/database.py`, `run_all.py`, `demo.py`, `docs/FINAL_REPORT.md` | Unified `MediaDatabase` integration hooks, interactive menu, E2E test (`tests/test_e2e.py`), reproducible benchmarks, formal technical report |
+| **Bonus (M7) — Advanced Vector Search** | `mediadb/ann.py`, `tests/test_ann_bonus.py` | Disclosed local embedding pipeline (`mediadb-hash-ngram-v1`), persistent `IVFIndex` (spherical k-means ANN), `db.hybrid_search()` (structured filters + cosine ranking), Recall@k vs latency/QPS evaluation |
 
 ## Architecture
 

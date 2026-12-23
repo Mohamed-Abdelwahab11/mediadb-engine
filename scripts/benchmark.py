@@ -26,6 +26,7 @@ from pathlib import Path
 from time import perf_counter_ns
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from mediadb.ann import IVFIndex, MODEL_NAME, embed_record, embed_text, recall_at_k
 from mediadb.database import MediaDatabase
 from mediadb.distributed import (
     ConsistentHashRing,
@@ -367,6 +368,71 @@ def benchmark(records: int, runs: int, out: Path) -> dict:
                     assert edb.select("media_id", data[5]["media_id"])[0]["size_bytes"] == 55555
             record("m6_e2e_workflow_40rows", trial + 1, timing_ms(run_e2e_once))
 
+        # --------------------------------------------------------------- Bonus M7
+        # Separate embedding-generation time from retrieval time; evaluate Recall@k vs latency.
+        topics = {
+            "education": "btree lsm wal aries mvcc query sql join",
+            "science": "buffer pool page disk cache kernel thread",
+            "news": "neural vector embedding matrix gradient model",
+            "art": "cipher hash encryption signature audit auth",
+        }
+        bonus_rows = [
+            dict(media(i), title=f"{topics[media(i)['category']]} asset {i}")
+            for i in range(records)
+        ]
+        t_embed = timing_ms(lambda: [embed_record(r, dim=24) for r in bonus_rows])
+        bonus_vecs = {r["media_id"]: embed_record(r, dim=24)["vector"] for r in bonus_rows}
+        bonus_meta = {r["media_id"]: r for r in bonus_rows}
+        bonus_queries = [
+            embed_text(topics[c], dim=24) for c in ("education", "science", "news", "art")
+        ]
+        ivf_nlist = 8
+        t_build = timing_ms(lambda: IVFIndex(dim=24, nlist=ivf_nlist, iterations=6, seed=SEED).build(bonus_vecs, bonus_meta))
+        ivf_eval = IVFIndex(dim=24, nlist=ivf_nlist, iterations=6, seed=SEED).build(bonus_vecs, bonus_meta)
+        ivf_bytes = ivf_eval.serialized_bytes()
+        ivf_sweep: list[dict] = []
+        for k_val in (5, 10):
+            truths = [[rid for rid, _ in ivf_eval.search_exact(q, k=k_val)] for q in bonus_queries]
+            for nprobe in (1, 2, 4, 8):
+                ivf_eval.distance_count = 0
+                ms_ann = timing_ms(lambda: [ivf_eval.search_ann(q, k=k_val, nprobe=nprobe) for q in bonus_queries])
+                avg_dists = ivf_eval.distance_count / len(bonus_queries)
+                recs = [
+                    recall_at_k([rid for rid, _ in ivf_eval.search_ann(q, k=k_val, nprobe=nprobe)], t)
+                    for q, t in zip(bonus_queries, truths)
+                ]
+                ivf_sweep.append({
+                    "k": k_val,
+                    "nprobe": nprobe,
+                    "recall_at_k": round(statistics.mean(recs), 4),
+                    "latency_ms_4q": round(ms_ann, 4),
+                    "qps": round(len(bonus_queries) / (ms_ann / 1000.0), 1) if ms_ann > 0 else 0.0,
+                    "avg_distances": round(avg_dists, 1),
+                })
+        # Hybrid filter selectivity check (category == 'education', ~25% of records)
+        h_exact = [ivf_eval.hybrid_search(q, k=5, filters={"category": "education"}, exact=True) for q in bonus_queries]
+        h_ann = [ivf_eval.hybrid_search(q, k=5, nprobe=4, filters={"category": "education"}, exact=False) for q in bonus_queries]
+        h_rec = statistics.mean(
+            recall_at_k([x[0] for x in a], [x[0] for x in e]) for a, e in zip(h_ann, h_exact)
+        )
+        bonus_evaluation = {
+            "model": MODEL_NAME,
+            "dim": 24,
+            "vectors": records,
+            "nlist": ivf_nlist,
+            "embedding_generation_ms": round(t_embed, 4),
+            "ivf_build_ms": round(t_build, 4),
+            "ivf_serialized_bytes": ivf_bytes,
+            "hybrid_recall_at_5_nprobe4": round(h_rec, 4),
+            "sweep": ivf_sweep,
+        }
+        # Timed exact vs IVF (nprobe=2) comparison over 5 runs
+        for trial in range(runs):
+            record("m7_exact_cosine_4q", trial + 1,
+                   timing_ms(lambda: [ivf_eval.search_exact(q, k=10) for q in bonus_queries]))
+            record("m7_ivf_ann_nprobe2_4q", trial + 1,
+                   timing_ms(lambda: [ivf_eval.search_ann(q, k=10, nprobe=2) for q in bonus_queries]))
+
         # Sharded cluster insert latency vs 1 / 3 shards
         for n_shards in (1, 3):
             for trial in range(runs):
@@ -429,6 +495,7 @@ def benchmark(records: int, runs: int, out: Path) -> dict:
             "hash_mod_moved_fraction": round(mod_moved, 4),
             "raft_failover_ticks": raft_failover_ticks,
             "optimizer_comparison": optimizer_comparison,
+            "bonus_m7_evaluation": bonus_evaluation,
         },
         "results": summary,
     }
