@@ -25,6 +25,7 @@ from .distributed import (
     ConsistentHashRing,
     RaftCluster,
     Participant,
+    MediaDBShardParticipant,
     TwoPhaseCommitCoordinator,
     VectorStore,
     ShardedMediaCluster,
@@ -41,6 +42,6 @@ __all__ = [
     "TPCHDataset", "run_tpch_q1", "run_tpch_q3", "run_tpch_q6",
     "MVCCStore", "LockManager", "WALRecoveryEngine", "has_cycle", "find_cycle",
     "RangePartitioner", "HashPartitioner", "ConsistentHashRing",
-    "RaftCluster", "Participant", "TwoPhaseCommitCoordinator",
+    "RaftCluster", "Participant", "MediaDBShardParticipant", "TwoPhaseCommitCoordinator",
     "VectorStore", "ShardedMediaCluster",
 ]

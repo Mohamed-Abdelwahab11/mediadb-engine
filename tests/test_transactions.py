@@ -3,6 +3,7 @@ import threading
 import unittest
 from pathlib import Path
 
+from mediadb.database import MediaDatabase
 from mediadb.transactions import (
     DeadlockError,
     LockManager,
@@ -195,6 +196,81 @@ class TransactionAndRecoveryTests(unittest.TestCase):
         r2 = engine.recover()
         self.assertTrue(r2.complete)
         self.assertEqual(engine.current_values(), {"A": 11, "B": 20, "C": 30})
+
+    def test_integrated_db_tx_commit_abort_recovery_and_restart(self):
+        def row(i: int, size: int = 1000, cat: str = "db") -> dict:
+            return {
+                "media_id": f"M{i:04d}",
+                "title": f"Item {i}",
+                "media_type": "video",
+                "category": cat,
+                "creator": "ProfA",
+                "size_bytes": size,
+                "duration_seconds": 10.0,
+                "created_at": "2026-12-20",
+            }
+
+        db_dir = self.root / "integrated_tx_db"
+        with MediaDatabase(db_dir, cache_pages=4, policy="LRU", lsm_threshold=4) as db:
+            for i in range(6):
+                db.insert(row(i, size=1000 + i * 100, cat="db" if i % 2 == 0 else "ai"))
+            db.create_index("media_id", "bplus")
+            db.create_index("category", "lsm")
+
+            # Committed update + delete + abort + write conflict
+            t1 = db.tx_begin(REPEATABLE_READ, user="alice")
+            db.tx_write(t1, row(1, size=9999, cat="security"))
+            db.tx_delete(t1, "M0005")
+            db.tx_commit(t1)
+
+            # Aborted update must NOT appear anywhere
+            ta = db.tx_begin(REPEATABLE_READ, user="mallory")
+            db.tx_write(ta, row(2, size=77777, cat="bad"))
+            db.tx_abort(ta)
+
+            # First-committer-wins conflict must NOT overwrite committed value
+            c1 = db.tx_begin(REPEATABLE_READ, user="u1")
+            c2 = db.tx_begin(REPEATABLE_READ, user="u2")
+            db.tx_write(c1, row(0, size=2222, cat="db"))
+            db.tx_write(c2, row(0, size=3333, cat="db"))
+            db.tx_commit(c1)
+            with self.assertRaises(WriteConflict):
+                db.tx_commit(c2)
+
+            # Check immediately through indexed, SQL, query_safe, and column store
+            self.assertEqual(db.select("media_id", "M0001")[0]["size_bytes"], 9999)
+            self.assertEqual(db.sql("SELECT * FROM media WHERE category = security")[0]["media_id"], "M0001")
+            self.assertEqual(db.select("media_id", "M0005"), [])
+            self.assertEqual(db.select("media_id", "M0002")[0]["size_bytes"], 1200)
+            self.assertEqual(db.select("media_id", "M0000")[0]["size_bytes"], 2222)
+
+            # Crash with a stolen uncommitted write AND a committed no-force write
+            _, _, wal = db.open_tx_layer()
+            wc = db.tx_begin(REPEATABLE_READ, user="winner")
+            db.tx_write(wc, row(3, size=4444, cat="ai"))
+            # Manually commit on WAL without flushing pages (no-force)
+            wal_tx_w = db._tx_wal_map[wc]
+            wal.commit(wal_tx_w)
+            wl = db.tx_begin(REPEATABLE_READ, user="loser")
+            db.tx_write(wl, row(4, size=88888, cat="lost"))
+            wal.flush_page("M0004")  # steal uncommitted page to disk!
+            db.tx_crash()
+            rep = db.tx_recover()
+            self.assertTrue(rep.complete)
+
+        # Full restart: reopen MediaDatabase from disk and verify via ALL query paths!
+        with MediaDatabase(db_dir, cache_pages=4, policy="LRU", lsm_threshold=4) as reopened:
+            self.assertEqual(reopened.select("media_id", "M0000", use_index=True)[0]["size_bytes"], 2222)
+            self.assertEqual(reopened.select("media_id", "M0001", use_index=True)[0]["size_bytes"], 9999)
+            self.assertEqual(reopened.sql("SELECT * FROM media WHERE category = security")[0]["media_id"], "M0001")
+            self.assertEqual(reopened.query_safe("SELECT media_id, size_bytes FROM media WHERE media_id = :id", {"id": "M0003"}),
+                             [{"media_id": "M0003", "size_bytes": 4444}])
+            # Loser's stolen write MUST be undone!
+            self.assertEqual(reopened.select("media_id", "M0004")[0]["size_bytes"], 1400)
+            self.assertEqual(reopened.select("media_id", "M0005"), [])
+            # No duplicate/stale rows in row store or column store (5 surviving rows: M0000..M0004)
+            self.assertEqual(len(list(reopened.rows.scan())), 5)
+            self.assertEqual(len(list(reopened.columns.scan(["media_id"]))), 5)
 
 
 if __name__ == "__main__":

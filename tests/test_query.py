@@ -153,21 +153,64 @@ class QueryProcessingTests(unittest.TestCase):
         self.assertIn("SeqScan", rendered)
 
     def test_tpch_subset_reproducible_and_consistent(self):
+        from collections import defaultdict
+
         ds = TPCHDataset.generate(n_orders=120, items_per_order=3, seed=302)
-        q1_a = run_tpch_q1(ds)
-        q1_b = run_tpch_q1(ds)
-        self.assertEqual(q1_a, q1_b)
-        self.assertGreater(len(q1_a), 0)
 
-        q3_nlj = run_tpch_q3(ds, join_algo="nested_loop")
-        q3_hj = run_tpch_q3(ds, join_algo="hash")
-        q3_smj = run_tpch_q3(ds, join_algo="sort_merge")
-        self.assertEqual(q3_nlj, q3_hj)
-        self.assertEqual(q3_hj, q3_smj)
+        # Independent naive oracle for Q1
+        q1_groups = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0, 0])
+        for li in ds.lineitem:
+            if li["l_shipdate"] <= "1996-09-02":
+                g = q1_groups[(li["l_returnflag"], li["l_linestatus"])]
+                dp = li["l_extendedprice"] * (1.0 - li["l_discount"])
+                g[0] += li["l_quantity"]
+                g[1] += li["l_extendedprice"]
+                g[2] += dp
+                g[3] += dp * (1.0 + li["l_tax"])
+                g[4] += 1
+        expected_q1 = [
+            {
+                "l_returnflag": rf, "l_linestatus": ls,
+                "sum_qty": round(g[0], 2), "sum_base_price": round(g[1], 2),
+                "sum_disc_price": round(g[2], 2), "sum_charge": round(g[3], 2),
+                "count_order": g[4],
+            }
+            for (rf, ls), g in sorted(q1_groups.items())
+        ]
+        self.assertEqual(run_tpch_q1(ds), expected_q1)
 
-        q6 = run_tpch_q6(ds)
-        self.assertGreaterEqual(q6, 0.0)
-        self.assertEqual(q6, run_tpch_q6(ds))
+        # Independent naive oracle for Q3
+        q3_rev = defaultdict(float)
+        for c in ds.customer:
+            if c["c_mktsegment"] != "BUILDING":
+                continue
+            for o in ds.orders:
+                if o["o_custkey"] == c["c_custkey"] and o["o_orderdate"] < "1995-03-15":
+                    for li in ds.lineitem:
+                        if li["l_orderkey"] == o["o_orderkey"] and li["l_shipdate"] > "1995-03-15":
+                            q3_rev[(o["o_orderkey"], o["o_orderdate"], o["o_shippriority"])] += (
+                                li["l_extendedprice"] * (1.0 - li["l_discount"])
+                            )
+        expected_q3 = [
+            {"o_orderkey": k[0], "revenue": round(v, 2), "o_orderdate": k[1], "o_shippriority": k[2]}
+            for k, v in sorted(q3_rev.items(), key=lambda kv: (-kv[1], kv[0][1], kv[0][0]))[:10]
+        ]
+        self.assertEqual(run_tpch_q3(ds, join_algo="nested_loop"), expected_q3)
+        self.assertEqual(run_tpch_q3(ds, join_algo="hash"), expected_q3)
+        self.assertEqual(run_tpch_q3(ds, join_algo="sort_merge"), expected_q3)
+
+        # Independent naive oracle for Q6
+        expected_q6 = round(
+            sum(
+                li["l_extendedprice"] * li["l_discount"]
+                for li in ds.lineitem
+                if "1995-01-01" <= li["l_shipdate"] < "1996-01-01"
+                and 0.05 <= li["l_discount"] <= 0.07
+                and li["l_quantity"] < 24
+            ),
+            2,
+        )
+        self.assertEqual(run_tpch_q6(ds), expected_q6)
 
         with MediaDatabase(self.temp.name) as db:
             for i in range(40):

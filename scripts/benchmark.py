@@ -40,14 +40,17 @@ from mediadb.distributed import (
 from mediadb.indexes import BPlusTree, LSMTree
 from mediadb.query import (
     Filter,
+    Predicate,
     Project,
     Scan,
     TPCHDataset,
     VectorFilter,
     VectorProject,
     VectorScan,
+    choose_scan_plan,
     collect,
     collect_batches,
+    collect_table_stats,
     hash_join,
     nested_loop_join,
     run_tpch_q1,
@@ -56,7 +59,7 @@ from mediadb.query import (
     sort_merge_join,
 )
 from mediadb.storage import BufferPool, ColumnStore, PageFile, RecordID, RowStore
-from mediadb.transactions import MVCCStore, REPEATABLE_READ, WALRecoveryEngine, WriteConflict
+from mediadb.transactions import DeadlockError, LockManager, MVCCStore, REPEATABLE_READ, WALRecoveryEngine, WriteConflict
 
 SEED = 302
 
@@ -169,7 +172,55 @@ def benchmark(records: int, runs: int, out: Path) -> dict:
                 assert all(tree.lookup(t) == [RecordID(t, 0)] for t in ltargets)
                 record(f"m2_{kind}_lookup_100q", trial + 1, timing_ms(lambda: [tree.lookup(t) for t in ltargets]))
 
+                # Write-heavy workload: 90% inserts, 10% lookups
+                if kind == "bplus":
+                    wh = BPlusTree(order=8)
+                else:
+                    wdir = root / f"lsm_wh_{trial}"
+                    if wdir.exists():
+                        for p in wdir.glob("*"):
+                            p.unlink()
+                    wh = LSMTree(wdir, threshold=64, max_runs=4)
+                wh_ids = ids[:200]
+                def write_heavy():
+                    for idx_i, k in enumerate(wh_ids):
+                        wh.insert(k, RecordID(k, 0))
+                        if idx_i % 10 == 9:
+                            wh.lookup(k)
+                    if kind == "lsm":
+                        wh.flush()
+                record(f"m2_{kind}_write_heavy_200ops", trial + 1, timing_ms(write_heavy),
+                       index_bytes=(wh.disk_bytes if kind == "lsm" else 0),
+                       node_count=(wh.node_count() if kind == "bplus" else 0))
+
         # --------------------------------------------------------------- M3
+        # Optimizer estimated vs measured cost comparison (selective vs common equality)
+        opt_stats = collect_table_stats(data, max(1, math.ceil(records / 20)), indexed_columns=("media_id", "media_type"), table_name="media")
+        with MediaDatabase(root / "opt_db", cache_pages=8) as odb:
+            for row in data:
+                odb.insert(row)
+            odb.create_index("media_id", "bplus")
+            odb.create_index("media_type", "bplus")
+            opt_plan_idx = choose_scan_plan(opt_stats, Predicate("media_id", "=", "M0000100"))
+            opt_plan_seq = choose_scan_plan(opt_stats, Predicate("media_type", "=", "video"))
+            t_idx = timing_ms(lambda: odb.select("media_id", "M0000100", use_index=True))
+            t_seq = timing_ms(lambda: odb.select("media_type", "video", use_index=False))
+            t_idx_common = timing_ms(lambda: odb.select("media_type", "video", use_index=True))
+            optimizer_comparison = {
+                "selective_media_id": {
+                    "chosen_plan": opt_plan_idx.kind,
+                    "estimated_rows": opt_plan_idx.estimated_rows,
+                    "estimated_cost": opt_plan_idx.estimated_cost,
+                    "measured_index_ms": round(t_idx, 4),
+                },
+                "common_media_type": {
+                    "chosen_plan": opt_plan_seq.kind,
+                    "estimated_rows": opt_plan_seq.estimated_rows,
+                    "estimated_cost": opt_plan_seq.estimated_cost,
+                    "measured_seq_ms": round(t_seq, 4),
+                    "measured_index_ms": round(t_idx_common, 4),
+                },
+            }
         cols = {k: [r[k] for r in data] for k in data[0]}
         row_exec = lambda: collect(Project(Filter(Scan(data), lambda r: r["size_bytes"] >= 10000 and r["media_type"] == "video"), ["media_id", "size_bytes"]))
         vec_exec = lambda: collect_batches(VectorProject(VectorFilter(VectorScan(cols, batch_size=256), lambda b: [s >= 10000 and m == "video" for s, m in zip(b["size_bytes"], b["media_type"])]), ["media_id", "size_bytes"]))
@@ -242,6 +293,29 @@ def benchmark(records: int, runs: int, out: Path) -> dict:
             record("m4_aries_recovery_30tx", trial + 1, rep.recovery_ms,
                    winners=len(rep.winners), losers=len(rep.losers), clrs=len(rep.clrs_written))
 
+        # Deadlock detection & victim abort latency
+        for trial in range(runs):
+            def run_deadlock():
+                lm = LockManager(timeout=2.0)
+                bar = threading.Barrier(2)
+                outcomes: list[str] = []
+                def worker(tid: int, r1: str, r2: str):
+                    try:
+                        lm.acquire(tid, r1, "X")
+                        bar.wait(timeout=1.5)
+                        lm.acquire(tid, r2, "X")
+                        outcomes.append("commit")
+                    except DeadlockError:
+                        outcomes.append("abort")
+                    finally:
+                        lm.release_all(tid)
+                t1 = threading.Thread(target=worker, args=(1, "A", "B"))
+                t2 = threading.Thread(target=worker, args=(2, "B", "A"))
+                t1.start(); t2.start()
+                t1.join(); t2.join()
+                assert sorted(outcomes) == ["abort", "commit"]
+            record("m4_deadlock_detect_abort", trial + 1, timing_ms(run_deadlock))
+
         # --------------------------------------------------------------- M5
         # Exact vector search baseline latency (16-d, records vectors, k=10)
         vrng = random.Random(SEED)
@@ -251,12 +325,47 @@ def benchmark(records: int, runs: int, out: Path) -> dict:
             vs.add(f"V{i:05d}", [vrng.gauss(0, 1) for _ in range(vdim)])
         queries = [[vrng.gauss(0, 1) for _ in range(vdim)] for _ in range(10)]
         for trial in range(runs):
-            record("m5_vector_exact_cosine_10q", trial + 1,
-                   timing_ms(lambda: [vs.search_exact(q, k=10, metric="cosine") for q in queries]),
-                   dim=vdim, vectors=records)
-            record("m5_vector_exact_euclidean_10q", trial + 1,
-                   timing_ms(lambda: [vs.search_exact(q, k=10, metric="euclidean") for q in queries]),
-                   dim=vdim, vectors=records)
+            ms_c = timing_ms(lambda: [vs.search_exact(q, k=10, metric="cosine") for q in queries])
+            record("m5_vector_exact_cosine_10q", trial + 1, ms_c,
+                   dim=vdim, vectors=records, qps=round(10.0 / (ms_c / 1000.0), 1) if ms_c > 0 else 0.0)
+            ms_e = timing_ms(lambda: [vs.search_exact(q, k=10, metric="euclidean") for q in queries])
+            record("m5_vector_exact_euclidean_10q", trial + 1, ms_e,
+                   dim=vdim, vectors=records, qps=round(10.0 / (ms_e / 1000.0), 1) if ms_e > 0 else 0.0)
+
+        # Raft failover timing (simulated ticks)
+        rc = RaftCluster(seed=SEED)
+        rc.run_until(lambda: len(rc.leaders()) == 1)
+        old_l = rc.leaders()[0]
+        t_start_fail = rc.now
+        rc.stop(old_l)
+        rc.run_until(lambda: any(l != old_l for l in rc.leaders()))
+        raft_failover_ticks = rc.now - t_start_fail
+
+        # Real 2PC cross-shard transfer on MediaDatabase shard instances
+        for trial in range(runs):
+            pdir = root / f"p2pc_{trial}"
+            cl = ShardedMediaCluster(pdir, shard_names=["s0", "s1"], replication_factor=1, vector_dim=8, seed=SEED)
+            cl.shards["s0"].insert(dict(data[0], size_bytes=10000))
+            cl.shards["s1"].insert(dict(data[1], size_bytes=5000))
+            ms_2pc = timing_ms(lambda: cl.transfer_field_2pc(f"TX_{trial}", "s0", data[0]["media_id"], "s1", data[1]["media_id"], "size_bytes", 100))
+            assert cl.shards["s0"].select("media_id", data[0]["media_id"])[0]["size_bytes"] == 9900
+            cl.close()
+            record("m5_2pc_real_shard_tx", trial + 1, ms_2pc)
+
+        # M6 integrated end-to-end workflow timing (insert -> index -> query -> tx_update -> crash/recover)
+        for trial in range(runs):
+            edir = root / f"m6_e2e_{trial}"
+            def run_e2e_once():
+                with MediaDatabase(edir, cache_pages=8, policy="LRU", lsm_threshold=16) as edb:
+                    for r in data[:40]:
+                        edb.insert(r)
+                    edb.create_index("media_id", "bplus")
+                    assert len(edb.query_safe("SELECT media_id FROM media WHERE media_id = :id", {"id": data[5]["media_id"]})) == 1
+                    tx = edb.tx_begin(REPEATABLE_READ, user="bench")
+                    edb.tx_write(tx, dict(data[5], size_bytes=55555))
+                    edb.tx_commit(tx)
+                    assert edb.select("media_id", data[5]["media_id"])[0]["size_bytes"] == 55555
+            record("m6_e2e_workflow_40rows", trial + 1, timing_ms(run_e2e_once))
 
         # Sharded cluster insert latency vs 1 / 3 shards
         for n_shards in (1, 3):
@@ -276,14 +385,16 @@ def benchmark(records: int, runs: int, out: Path) -> dict:
         ch_moved = moved_fraction(keys, ConsistentHashRing(["s0", "s1", "s2", "s3"]), ConsistentHashRing(["s0", "s1", "s2", "s3", "s4"]))
         mod_moved = moved_fraction(keys, HashPartitioner(["s0", "s1", "s2", "s3"]), HashPartitioner(["s0", "s1", "s2", "s3", "s4"]))
 
-    # Aggregate statistics
+    # Aggregate statistics (including non-timing metrics where present)
     groups = sorted({t["experiment"] for t in trials})
     summary: dict[str, dict] = {}
+    extra_keys = ("hit_ratio", "disk_reads", "disk_writes", "evictions", "index_bytes", "node_count", "tps", "qps")
     for g in groups:
-        vals = [t["elapsed_ms"] for t in trials if t["experiment"] == g]
+        rows_g = [t for t in trials if t["experiment"] == g]
+        vals = [t["elapsed_ms"] for t in rows_g]
         ordered = sorted(vals)
         mean_ms = statistics.mean(vals)
-        summary[g] = {
+        entry: dict[str, float | int] = {
             "runs": len(vals),
             "mean_ms": round(mean_ms, 4),
             "median_ms": round(statistics.median(vals), 4),
@@ -292,6 +403,11 @@ def benchmark(records: int, runs: int, out: Path) -> dict:
             "max_ms": max(vals),
             "stdev_ms": round(statistics.stdev(vals) if len(vals) > 1 else 0.0, 4),
         }
+        for ek in extra_keys:
+            ev = [float(t[ek]) for t in rows_g if ek in t]
+            if ev:
+                entry[f"mean_{ek}"] = round(statistics.mean(ev), 4)
+        summary[g] = entry
 
     info = {
         "machine": {
@@ -311,6 +427,8 @@ def benchmark(records: int, runs: int, out: Path) -> dict:
             "vector_dim": 16,
             "consistent_hash_moved_fraction": round(ch_moved, 4),
             "hash_mod_moved_fraction": round(mod_moved, 4),
+            "raft_failover_ticks": raft_failover_ticks,
+            "optimizer_comparison": optimizer_comparison,
         },
         "results": summary,
     }

@@ -174,6 +174,45 @@ class DistributedTests(unittest.TestCase):
         finally:
             cluster.close()
 
+    def test_real_mediadb_shard_2pc_commit_abort_crash_and_restart(self):
+        cdir = self.root / "real_2pc_cluster"
+        cluster = ShardedMediaCluster(cdir, shard_names=["s0", "s1"], replication_factor=1, vector_dim=4, seed=302)
+        try:
+            cluster.shards["s0"].insert(dict(make_row(1), size_bytes=1000))
+            cluster.shards["s1"].insert(dict(make_row(2), size_bytes=500))
+
+            # 1. Normal atomic cross-shard transfer commits to real MediaDatabase records
+            res = cluster.transfer_field_2pc("TX1", "s0", "M0001", "s1", "M0002", "size_bytes", 250)
+            self.assertEqual(res, "COMMIT")
+            self.assertEqual(cluster.shards["s0"].select("media_id", "M0001")[0]["size_bytes"], 750)
+            self.assertEqual(cluster.shards["s1"].select("media_id", "M0002")[0]["size_bytes"], 750)
+
+            # 2. Constraint violation (negative size_bytes) -> ABORT, neither shard modified
+            res_no = cluster.transfer_field_2pc("TX2", "s0", "M0001", "s1", "M0002", "size_bytes", 5000)
+            self.assertEqual(res_no, "ABORT")
+            self.assertEqual(cluster.shards["s0"].select("media_id", "M0001")[0]["size_bytes"], 750)
+            self.assertEqual(cluster.shards["s1"].select("media_id", "M0002")[0]["size_bytes"], 750)
+
+            # 3. Coordinator crash after committing first shard -> replay finishes second shard
+            cluster.coordinator.crash_at = "after-first-commit"
+            with self.assertRaises(TwoPCSimulatedCrash):
+                cluster.transfer_field_2pc("TX3", "s0", "M0001", "s1", "M0002", "size_bytes", 100)
+            self.assertEqual(cluster.shards["s0"].select("media_id", "M0001")[0]["size_bytes"], 650)
+            self.assertEqual(cluster.shards["s1"].select("media_id", "M0002")[0]["size_bytes"], 750)
+            cluster.coordinator.restart()
+            self.assertEqual(cluster.shards["s0"].select("media_id", "M0001")[0]["size_bytes"], 650)
+            self.assertEqual(cluster.shards["s1"].select("media_id", "M0002")[0]["size_bytes"], 850)
+        finally:
+            cluster.close()
+
+        # Reopen shards from disk and verify via normal SQL & indexed queries
+        reopened = ShardedMediaCluster(cdir, shard_names=["s0", "s1"], replication_factor=1, vector_dim=4, seed=302)
+        try:
+            self.assertEqual(reopened.shards["s0"].sql("SELECT * FROM media WHERE media_id = M0001")[0]["size_bytes"], 650)
+            self.assertEqual(reopened.shards["s1"].sql("SELECT * FROM media WHERE media_id = M0002")[0]["size_bytes"], 850)
+        finally:
+            reopened.close()
+
 
 if __name__ == "__main__":
     unittest.main()

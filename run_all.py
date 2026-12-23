@@ -89,28 +89,29 @@ def run_demo() -> None:
             tpch = TPCHDataset.generate(n_orders=120, items_per_order=3, seed=302)
             print(f"[M3] TPC-H ({tpch.scale_label}): Q1 groups={len(run_tpch_q1(tpch))}, Q3 top={run_tpch_q3(tpch)[0]}, Q6 rev={run_tpch_q6(tpch)}")
 
-            # M4
-            mvcc = MVCCStore({"balance": 100})
-            t1, t2 = mvcc.begin(REPEATABLE_READ), mvcc.begin(REPEATABLE_READ)
-            mvcc.write(t1, "balance", 80)
-            mvcc.write(t2, "balance", 50)
-            mvcc.commit(t1)
+            # M4 integrated on the same MediaDatabase instance
+            tx = db.tx_begin(REPEATABLE_READ, user="alice")
+            db.tx_write(tx, dict(_make_media(42), size_bytes=99999))
+            db.tx_commit(tx)
+            # Conflict check
+            c1, c2 = db.tx_begin(REPEATABLE_READ), db.tx_begin(REPEATABLE_READ)
+            db.tx_write(c1, dict(_make_media(43), size_bytes=11111))
+            db.tx_write(c2, dict(_make_media(43), size_bytes=22222))
+            db.tx_commit(c1)
             conflict = False
             try:
-                mvcc.commit(t2)
+                db.tx_commit(c2)
             except WriteConflict:
                 conflict = True
-            wal = WALRecoveryEngine({"A": 100, "B": 200, "C": 300}, directory=root / "wal_demo")
-            w1, w2 = wal.begin("alice"), wal.begin("bob")
-            wal.write(w1, "A", 80)
-            wal.write(w2, "B", 250)
-            wal.flush_page("B")
-            wal.write(w1, "C", 320)
-            wal.commit(w1)
-            wal.crash()
-            rep = wal.recover()
-            print(f"\n[M4] MVCC first-committer-wins conflict caught={conflict} | Final balance={mvcc.committed_snapshot()['balance']}")
-            print(f"[M4] ARIES recovery: complete={rep.complete}, losers={rep.losers}, CLRs={rep.clrs_written}, values={wal.current_values()}, audit_ok={wal.audit.verify() is None}")
+            # Inject stolen uncommitted write -> crash -> ARIES recovery
+            _, _, wal = db.open_tx_layer()
+            loser = db.tx_begin(REPEATABLE_READ, user="ghost")
+            db.tx_write(loser, dict(_make_media(44), size_bytes=88888))
+            wal.flush_page("M0044")
+            db.tx_crash()
+            rep = db.tx_recover()
+            print(f"\n[M4] MVCC conflict caught={conflict} | ARIES recovery complete={rep.complete}, CLRs={rep.clrs_written}")
+            print(f"     Post-recovery SQL M0042 size_bytes={db.sql('SELECT * FROM media WHERE media_id = M0042')[0]['size_bytes']}, M0044 undone={db.select('media_id', 'M0044')[0]['size_bytes']}")
 
         # M5
         ring = ConsistentHashRing(["shard_0", "shard_1", "shard_2"], vnodes=64)
@@ -123,15 +124,16 @@ def run_demo() -> None:
         raft.run_until(lambda: raft.is_committed(leader, idx, term))
         print(f"[M5] Raft leader={leader} committed index={idx} (election_safety={raft.election_safety()})")
 
-        s1, s2 = Participant("s1", {"alice": 100}), Participant("s2", {"carol": 50})
-        coord = TwoPhaseCommitCoordinator({"s1": s1, "s2": s2})
-        outcome = coord.run("TX1", {"s1": {"alice": -25}, "s2": {"carol": 25}})
-        print(f"[M5] 2PC transfer outcome={outcome}, s1={s1.data}, s2={s2.data}")
-
         cluster = ShardedMediaCluster(root / "cluster_demo", replication_factor=2, vector_dim=4, seed=302)
         try:
             for i in range(10):
                 cluster.insert(_make_media(i), vector=[float(i + 1), 1.0, 0.5, 0.0])
+            cluster.shards["shard_0"].insert(dict(_make_media(900), size_bytes=1000))
+            cluster.shards["shard_2"].insert(dict(_make_media(901), size_bytes=500))
+            outcome = cluster.transfer_field_2pc("TX1", "shard_0", "M0900", "shard_2", "M0901", "size_bytes", 250)
+            s0_val = cluster.shards["shard_0"].select("media_id", "M0900")[0]["size_bytes"]
+            s2_val = cluster.shards["shard_2"].select("media_id", "M0901")[0]["size_bytes"]
+            print(f"[M5] Real shard 2PC transfer outcome={outcome}, shard_0.M0900={s0_val}, shard_2.M0901={s2_val}")
             cluster.fail_node("shard_0")
             hit = cluster.get("M0005")
             top = cluster.search_vectors_exact([10.0, 1.0, 0.5, 0.0], k=3, metric="cosine")

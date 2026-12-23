@@ -61,26 +61,29 @@ class EndToEndIntegrationTests(unittest.TestCase):
             plan_txt = db.explain_select("media_id", "=", "M0012")
             self.assertIn("IndexScan", plan_txt)
 
-            # M4: MVCC + LockManager + persistent WAL / ARIES crash recovery on same engine
-            mvcc, locks, wal = db.open_tx_layer()
-            tx = mvcc.begin(REPEATABLE_READ)
-            locks.acquire(tx, "M0012", "X")
+            # M4: Integrated MVCC + LockManager + persistent WAL / ARIES recovery on same engine
+            tx = db.tx_begin(REPEATABLE_READ, user="admin")
             updated = dict(found_orm[0], size_bytes=9999)
-            mvcc.write(tx, "M0012", updated)
-            mvcc.commit(tx)
-            locks.release_all(tx)
+            db.tx_write(tx, updated)
+            db.tx_commit(tx)
+            # Immediately visible through indexed, SQL, and query_safe paths
+            self.assertEqual(db.select("media_id", "M0012")[0]["size_bytes"], 9999)
+            self.assertEqual(db.sql("SELECT * FROM media WHERE media_id = M0012")[0]["size_bytes"], 9999)
 
-            w1 = wal.begin("admin")
-            wal.write(w1, "M0012", updated)
-            wal.commit(w1)
-            w2 = wal.begin("ghost")
-            wal.write(w2, "M0013", {"corrupt": True})
+            # Inject stolen uncommitted write + crash + ARIES recovery
+            _, _, wal = db.open_tx_layer()
+            w_loser = db.tx_begin(REPEATABLE_READ, user="ghost")
+            db.tx_write(w_loser, dict(make_media(13), size_bytes=77777))
             wal.flush_page("M0013")
-            wal.crash()
-            rep = wal.recover()
+            db.tx_crash()
+            rep = db.tx_recover()
             self.assertTrue(rep.complete)
-            self.assertEqual(wal.current_values()["M0012"]["size_bytes"], 9999)
-            self.assertEqual(wal.current_values()["M0013"]["media_id"], "M0013")
+
+        # Reopen database from disk and verify committed update survived & loser was undone
+        with MediaDatabase(db_dir, cache_pages=8, policy="LRU", lsm_threshold=8) as reopened:
+            self.assertEqual(reopened.select("media_id", "M0012", use_index=True)[0]["size_bytes"], 9999)
+            self.assertEqual(reopened.sql("SELECT * FROM media WHERE media_id = M0012")[0]["size_bytes"], 9999)
+            self.assertEqual(reopened.select("media_id", "M0013", use_index=True)[0]["size_bytes"], 1800)
 
         # M3: TPC-H declared subset sanity
         ds = TPCHDataset.generate(n_orders=100, items_per_order=3, seed=302)
@@ -88,24 +91,24 @@ class EndToEndIntegrationTests(unittest.TestCase):
         self.assertGreater(len(run_tpch_q3(ds)), 0)
         self.assertGreaterEqual(run_tpch_q6(ds), 0.0)
 
-        # M5: Sharded cluster + Raft + 2PC + exact vector search + failover
+        # M5: Sharded cluster + Raft + real 2PC on MediaDatabase shards + exact vector search + failover
         cluster = ShardedMediaCluster(self.root / "cluster", replication_factor=2, vector_dim=4, seed=302)
         try:
             for i in range(12):
                 cluster.insert(make_media(i), vector=[float(i + 1), 1.0, 0.0, float(i % 2)])
+            # Seed dedicated records on shard_0 and shard_2 for real cross-shard 2PC transfer
+            cluster.shards["shard_0"].insert(dict(make_media(900), size_bytes=1000))
+            cluster.shards["shard_2"].insert(dict(make_media(901), size_bytes=500))
+            self.assertEqual(cluster.transfer_field_2pc("TX_QUOTA", "shard_0", "M0900", "shard_2", "M0901", "size_bytes", 200), "COMMIT")
+            self.assertEqual(cluster.shards["shard_0"].select("media_id", "M0900")[0]["size_bytes"], 800)
+            self.assertEqual(cluster.shards["shard_2"].select("media_id", "M0901")[0]["size_bytes"], 700)
+
             cluster.fail_node("shard_1")
             self.assertEqual(cluster.get("M0007")["media_id"], "M0007")
             self.assertTrue(cluster.raft.election_safety())
             self.assertEqual(len(cluster.search_vectors_exact([12.0, 1.0, 0.0, 1.0], k=3)), 3)
         finally:
             cluster.close()
-
-        # Cross-shard atomic 2PC transfer
-        p1 = Participant("shard_0", {"quota": 100})
-        p2 = Participant("shard_2", {"quota": 50})
-        coord = TwoPhaseCommitCoordinator({"shard_0": p1, "shard_2": p2})
-        self.assertEqual(coord.run("TX_QUOTA", {"shard_0": {"quota": -20}, "shard_2": {"quota": 20}}), "COMMIT")
-        self.assertEqual((p1.data["quota"], p2.data["quota"]), (80, 70))
 
 
 if __name__ == "__main__":

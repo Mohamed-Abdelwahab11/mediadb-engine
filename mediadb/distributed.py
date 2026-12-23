@@ -715,11 +715,143 @@ class VectorStore:
 
 
 # ---------------------------------------------------------------------------
-# 5. Integrated Sharded & Replicated MediaDB Cluster (M1-M5 together)
+# 5. Real MediaDatabase Shard 2PC Participant (connects 2PC to actual storage)
+# ---------------------------------------------------------------------------
+
+class MediaDBShardParticipant:
+    """Two-Phase Commit participant backed by a real MediaDatabase shard + durable 2PC log."""
+
+    def __init__(self, name: str, db: MediaDatabase) -> None:
+        self.name = name
+        self.db = db
+        self._log_path = db.root / "2pc_participant.jsonl"
+        self.log: list[tuple] = []
+        self.locks: dict[str, str] = {}
+        self.staged: dict[str, dict[str, dict[str, Any] | None]] = {}
+        self.up = True
+        self.vote_no_next = False
+        if self._log_path.exists():
+            for line in self._log_path.read_text(encoding="utf-8").splitlines():
+                if line.strip():
+                    self.log.append(tuple(json.loads(line)))
+
+    def _append_log(self, entry: tuple) -> None:
+        self.log.append(entry)
+        self._log_path.parent.mkdir(parents=True, exist_ok=True)
+        with self._log_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(list(entry), separators=(",", ":")) + "\n")
+
+    def _require_up(self) -> None:
+        if not self.up:
+            raise ConnectionError(f"shard {self.name} is down")
+
+    def prepare(self, tx: str, ops: dict[str, Any]) -> str:
+        """Validate constraints against real MediaDatabase rows, lock keys, and force PREPARED log.
+
+        Supported ops:
+          - {"delta": {media_id: {field: int_delta}}}
+          - {"put": {media_id: row_dict}}
+          - {"delete": [media_id, ...]}
+        """
+        self._require_up()
+        if self.vote_no_next:
+            self.vote_no_next = False
+            return "NO"
+        staged_rows: dict[str, dict[str, Any] | None] = {}
+        for media_id, deltas in ops.get("delta", {}).items():
+            if self.locks.get(media_id) not in (None, tx):
+                return "NO"
+            found = self.db.select("media_id", media_id, use_index=True)
+            if not found:
+                return "NO"
+            updated = dict(found[0])
+            for field, delta in deltas.items():
+                new_val = updated[field] + delta
+                if new_val < 0:
+                    return "NO"
+                updated[field] = new_val
+            staged_rows[media_id] = updated
+        for media_id, row in ops.get("put", {}).items():
+            if self.locks.get(media_id) not in (None, tx):
+                return "NO"
+            try:
+                self.db._validate_row(row)
+            except (ValueError, TypeError):
+                return "NO"
+            staged_rows[media_id] = dict(row)
+        for media_id in ops.get("delete", []):
+            if self.locks.get(media_id) not in (None, tx):
+                return "NO"
+            staged_rows[media_id] = None
+
+        for media_id in staged_rows:
+            self.locks[media_id] = tx
+        self.staged[tx] = staged_rows
+        self._append_log(("PREPARED", tx, staged_rows))
+        return "YES"
+
+    def commit(self, tx: str) -> None:
+        self._require_up()
+        if any(r[0] == "COMMIT" and r[1] == tx for r in self.log):
+            return
+        rows = self.staged.pop(tx, {})
+        if rows:
+            db_tx = self.db.tx_begin(user=f"2pc:{tx}")
+            for media_id, row in rows.items():
+                if row is None:
+                    self.db.tx_delete(db_tx, media_id)
+                else:
+                    self.db.tx_write(db_tx, row)
+            self.db.tx_commit(db_tx)
+        self._append_log(("COMMIT", tx))
+        self._unlock(tx)
+
+    def abort(self, tx: str) -> None:
+        self._require_up()
+        if any(r[0] == "ABORT" and r[1] == tx for r in self.log):
+            return
+        self.staged.pop(tx, None)
+        self._append_log(("ABORT", tx))
+        self._unlock(tx)
+
+    def _unlock(self, tx: str) -> None:
+        self.locks = {k: h for k, h in self.locks.items() if h != tx}
+
+    def in_doubt(self) -> list[str]:
+        prepared = [r[1] for r in self.log if r[0] == "PREPARED"]
+        decided = {r[1] for r in self.log if r[0] in ("COMMIT", "ABORT")}
+        return [tx for tx in prepared if tx not in decided]
+
+    def crash(self) -> None:
+        self.up = False
+        self.locks.clear()
+        self.staged.clear()
+
+    def restart(self) -> list[str]:
+        self.up = True
+        doubt = set(self.in_doubt())
+        for rec in self.log:
+            if rec[0] == "PREPARED" and rec[1] in doubt:
+                self.staged[rec[1]] = dict(rec[2])
+                for media_id in rec[2]:
+                    self.locks[media_id] = rec[1]
+        return self.in_doubt()
+
+    def ask_coordinator(self, coordinator: TwoPhaseCommitCoordinator) -> dict[str, str]:
+        outcomes: dict[str, str] = {}
+        for tx in self.in_doubt():
+            decision = coordinator.decision(tx)
+            (self.commit if decision == "COMMIT" else self.abort)(tx)
+            outcomes[tx] = decision
+        return outcomes
+
+
+# ---------------------------------------------------------------------------
+# 6. Integrated Sharded & Replicated MediaDB Cluster (M1-M5 together)
 # ---------------------------------------------------------------------------
 
 class ShardedMediaCluster:
-    """Runs multiple real MediaDatabase shards with consistent hashing, replication, Raft & vectors."""
+    """Runs multiple real MediaDatabase shards with consistent hashing, replication, Raft, 2PC & vectors."""
 
     def __init__(
         self,
@@ -738,6 +870,7 @@ class ShardedMediaCluster:
         self.replication_factor = replication_factor
         self.ring = ConsistentHashRing(self.shard_names, vnodes=64)
         self.shards: dict[str, MediaDatabase] = {}
+        self.participants: dict[str, MediaDBShardParticipant] = {}
         self.vectors: dict[str, VectorStore] = {}
         self.online: dict[str, bool] = {}
         for name in self.shard_names:
@@ -745,8 +878,10 @@ class ShardedMediaCluster:
             if "media_id" not in db.indexes:
                 db.create_index("media_id", "bplus")
             self.shards[name] = db
+            self.participants[name] = MediaDBShardParticipant(name, db)
             self.vectors[name] = VectorStore(vector_dim, path=self.root / name / "vectors.json")
             self.online[name] = True
+        self.coordinator = TwoPhaseCommitCoordinator(self.participants)  # type: ignore[arg-type]
         self.raft = RaftCluster(tuple(self.shard_names), seed=seed)
         self.raft.run_until(lambda: len(self.raft.leaders()) == 1)
 
@@ -773,6 +908,27 @@ class ShardedMediaCluster:
                 self.raft.run_until(lambda: self.raft.is_committed(leader, idx, term), limit=500)
         return written
 
+    def execute_2pc(self, tx_id: str, plan: dict[str, dict[str, Any]]) -> str:
+        """Execute a real atomic cross-shard 2PC transaction over MediaDatabase shard records."""
+        return self.coordinator.run(tx_id, plan)  # type: ignore[arg-type]
+
+    def transfer_field_2pc(
+        self,
+        tx_id: str,
+        src_shard: str,
+        src_media_id: str,
+        dst_shard: str,
+        dst_media_id: str,
+        field: str,
+        amount: int,
+    ) -> str:
+        """Atomically debit an integer field on src_shard and credit it on dst_shard via 2PC."""
+        plan = {
+            src_shard: {"delta": {src_media_id: {field: -amount}}},
+            dst_shard: {"delta": {dst_media_id: {field: amount}}},
+        }
+        return self.execute_2pc(tx_id, plan)
+
     def get(self, media_id: str) -> dict[str, Any] | None:
         """Read from first available online replica (survives single-node failures)."""
         for shard in self.ring.preference_list(media_id, self.replication_factor):
@@ -786,12 +942,14 @@ class ShardedMediaCluster:
         if shard_name not in self.online:
             raise KeyError(shard_name)
         self.online[shard_name] = False
+        self.participants[shard_name].crash()
         self.raft.stop(shard_name)
 
     def recover_node(self, shard_name: str) -> None:
         if shard_name not in self.online:
             raise KeyError(shard_name)
         self.online[shard_name] = True
+        self.participants[shard_name].restart()
         self.raft.start(shard_name)
 
     def search_vectors_exact(

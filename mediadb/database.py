@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import shlex
+import shutil
 from pathlib import Path
 from .indexes import BPlusTree, LSMTree, choose_index
 from .objects import ObjectStore
@@ -29,11 +30,15 @@ class MediaDatabase:
         self.metadata = {"schema_version": 1, "indexes": {}}
         if self.meta_path.exists():
             self.metadata = json.loads(self.meta_path.read_text(encoding="utf-8"))
+        self._cache_pages = cache_pages
+        self._policy = policy
         self.rows = RowStore(self.root / "row_store.pages", capacity=cache_pages, policy=policy)
         self.columns = ColumnStore(self.root / "column_store", list(SCHEMA), capacity=cache_pages, policy=policy)
         self.objects = ObjectStore(self.root / "objects")
         self.lsm_threshold = lsm_threshold
         self.indexes: dict[str, BPlusTree | LSMTree] = {}
+        self._tx_wal_map: dict[int, int] = {}
+        self._tx_meta: dict[int, dict] = {}
         for field, kind in self.metadata["indexes"].items():
             if kind == "bplus":
                 tree = BPlusTree()
@@ -50,12 +55,16 @@ class MediaDatabase:
         temporary.write_text(json.dumps(self.metadata, indent=2), encoding="utf-8")
         temporary.replace(self.meta_path)
 
-    def insert(self, row: dict) -> dict:
+    @staticmethod
+    def _validate_row(row: dict) -> None:
         if set(row) != set(SCHEMA):
             raise ValueError(f"expected exactly these fields: {list(SCHEMA)}")
         for col, dtype in SCHEMA.items():
-            if not isinstance(row[col], dtype):
+            if isinstance(row[col], bool) or not isinstance(row[col], dtype):
                 raise TypeError(f"{col} must be {dtype.__name__}")
+
+    def insert(self, row: dict) -> dict:
+        self._validate_row(row)
         rid = self.rows.insert(row)
         self.columns.insert(row)
         for field, index in self.indexes.items():
@@ -159,6 +168,146 @@ class MediaDatabase:
                 WALRecoveryEngine(initial, directory=self.root / "tx_wal"),
             )
         return self._tx_layer
+
+    def _materialize_records(self, records_by_id: dict[str, dict]) -> None:
+        """Atomically persist committed/recovered logical state to RowStore, ColumnStore & Indexes."""
+        ordered = [records_by_id[k] for k in sorted(records_by_id)]
+
+        # 1. Rebuild RowStore via temp page file and atomic replace.
+        tmp_row_path = self.root / "row_store.pages.tmp"
+        if tmp_row_path.exists():
+            tmp_row_path.unlink()
+        new_rows = RowStore(tmp_row_path, capacity=self._cache_pages, policy=self._policy)
+        for row in ordered:
+            new_rows.insert(row)
+        new_rows.close()
+        self.rows.close()
+        tmp_row_path.replace(self.root / "row_store.pages")
+        self.rows = RowStore(self.root / "row_store.pages", capacity=self._cache_pages, policy=self._policy)
+
+        # 2. Rebuild ColumnStore via temp directory and swap.
+        col_dir = self.root / "column_store"
+        tmp_col_dir = self.root / "column_store.tmp"
+        if tmp_col_dir.exists():
+            shutil.rmtree(tmp_col_dir)
+        new_cols = ColumnStore(tmp_col_dir, list(SCHEMA), capacity=self._cache_pages, policy=self._policy)
+        for row in ordered:
+            new_cols.insert(row)
+        new_cols.close()
+        self.columns.close()
+        if col_dir.exists():
+            shutil.rmtree(col_dir)
+        tmp_col_dir.replace(col_dir)
+        self.columns = ColumnStore(col_dir, list(SCHEMA), capacity=self._cache_pages, policy=self._policy)
+
+        # 3. Rebuild all registered B+ Tree and LSM Tree indexes so no stale RIDs remain.
+        new_indexes: dict[str, BPlusTree | LSMTree] = {}
+        for field, kind in self.metadata["indexes"].items():
+            if kind == "bplus":
+                idx: BPlusTree | LSMTree = BPlusTree()
+                for rid, row in self.rows.scan():
+                    idx.insert(row[field], rid)
+                new_indexes[field] = idx
+            elif kind == "lsm":
+                idx_dir = self.root / "indexes" / field
+                if idx_dir.exists():
+                    shutil.rmtree(idx_dir)
+                idx = LSMTree(idx_dir, threshold=self.lsm_threshold)
+                for rid, row in self.rows.scan():
+                    idx.insert(row[field], rid)
+                idx.flush()
+                new_indexes[field] = idx
+        self.indexes = new_indexes
+
+    def tx_begin(self, isolation: str = "REPEATABLE_READ", user: str = "app", *, locking: bool = False) -> int:
+        """Start an integrated transaction across MVCC, WAL, and optional Strict 2PL LockManager.
+
+        - locking=False (default): optimistic MVCC (first-committer-wins / serializable read-set).
+        - locking=True: pessimistic Strict 2PL S/X locks with wait-for-graph deadlock detection.
+        """
+        mvcc, _, wal = self.open_tx_layer()
+        tx_id = mvcc.begin(isolation)
+        wal_tx_id = wal.begin(user=user)
+        self._tx_wal_map[tx_id] = wal_tx_id
+        self._tx_meta[tx_id] = {"user": user, "locking": locking}
+        return tx_id
+
+    def tx_read(self, tx_id: int, media_id: str) -> dict | None:
+        mvcc, locks, _ = self.open_tx_layer()
+        if self._tx_meta.get(tx_id, {}).get("locking"):
+            locks.acquire(tx_id, media_id, "S")
+        return mvcc.read(tx_id, media_id)
+
+    def tx_write(self, tx_id: int, row: dict) -> None:
+        self._validate_row(row)
+        media_id = row["media_id"]
+        mvcc, locks, wal = self.open_tx_layer()
+        if self._tx_meta.get(tx_id, {}).get("locking"):
+            locks.acquire(tx_id, media_id, "X")
+        mvcc.write(tx_id, media_id, dict(row))
+        wal.write(self._tx_wal_map[tx_id], media_id, dict(row))
+
+    def tx_delete(self, tx_id: int, media_id: str) -> None:
+        mvcc, locks, wal = self.open_tx_layer()
+        if self._tx_meta.get(tx_id, {}).get("locking"):
+            locks.acquire(tx_id, media_id, "X")
+        mvcc.delete(tx_id, media_id)
+        wal.write(self._tx_wal_map[tx_id], media_id, None)
+
+    def tx_commit(self, tx_id: int) -> int:
+        """Commit through MVCC + WAL and materialize into RowStore, ColumnStore, and all Indexes."""
+        from .transactions import WriteConflict
+
+        mvcc, locks, wal = self.open_tx_layer()
+        wal_tx_id = self._tx_wal_map.get(tx_id)
+        try:
+            seq = mvcc.commit(tx_id)
+        except WriteConflict:
+            if wal_tx_id is not None and wal_tx_id in wal.transactions:
+                wal.abort(wal_tx_id)
+            self._tx_wal_map.pop(tx_id, None)
+            self._tx_meta.pop(tx_id, None)
+            locks.release_all(tx_id)
+            raise
+        if wal_tx_id is not None and wal_tx_id in wal.transactions:
+            wal.commit(wal_tx_id)
+            wal.flush_all_pages()
+        self._tx_wal_map.pop(tx_id, None)
+        self._tx_meta.pop(tx_id, None)
+        locks.release_all(tx_id)
+        self._materialize_records({k: v for k, v in mvcc.committed_snapshot().items() if isinstance(v, dict)})
+        return seq
+
+    def tx_abort(self, tx_id: int) -> None:
+        mvcc, locks, wal = self.open_tx_layer()
+        wal_tx_id = self._tx_wal_map.pop(tx_id, None)
+        self._tx_meta.pop(tx_id, None)
+        if tx_id in mvcc.transactions and mvcc.transactions[tx_id].state == "active":
+            mvcc.abort(tx_id)
+        if wal_tx_id is not None and wal_tx_id in wal.transactions:
+            wal.abort(wal_tx_id)
+        locks.release_all(tx_id)
+
+    def tx_crash(self) -> dict[str, int]:
+        """Inject a crash: lose volatile buffers, active tx state, locks, and unflushed WAL tail."""
+        _, _, wal = self.open_tx_layer()
+        lost = wal.crash()
+        self._tx_wal_map.clear()
+        self._tx_meta.clear()
+        return lost
+
+    def tx_recover(self):
+        """Run ARIES recovery (Analysis -> Redo -> Undo/CLR) and sync storage + indexes + MVCC."""
+        from .transactions import LockManager, MVCCStore
+
+        _, _, wal = self.open_tx_layer()
+        report = wal.recover()
+        recovered = {k: v for k, v in wal.current_values().items() if isinstance(v, dict)}
+        self._materialize_records(recovered)
+        self._tx_layer = (MVCCStore(recovered), LockManager(), wal)
+        self._tx_wal_map.clear()
+        self._tx_meta.clear()
+        return report
 
     def stats(self) -> dict:
         return {
