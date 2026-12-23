@@ -1,104 +1,69 @@
-# MediaDB
+# MediaDB Engine
 
-**A lightweight database engine for media-asset metadata, built with custom storage and indexing primitives.**
+**A custom database management system built with Python's standard library (zero external dependencies) covering CSAI 302 Milestones M1 through M6.**
 
-MediaDB explores how a database works under the hood: persistent page files, a configurable buffer pool, row and column storage layouts, B+ tree and LSM tree indexes, content-addressed object storage, and a focused query interface. The demo workload contains **synthetic** video, image, and audio metadata.
+MediaDB stores synthetic media-asset metadata on custom 4 KiB pages and incrementally integrates indexing, vectorized query processing, cost-based optimization, MVCC transactions, Strict 2PL deadlock detection, persistent WAL/ARIES crash recovery, sharding/replication, Raft consensus, Two-Phase Commit (2PC), and an exact top-k vector-search baseline. It does **not** use PostgreSQL, SQLite, MySQL, MongoDB, or any other ready-made DBMS underneath.
 
-> **Status:** Working storage-and-indexing prototype with automated tests and reproducible microbenchmarks. This is **not** a production DBMS: transactional updates, crash recovery, concurrent writes, general SQL, joins, and distributed consensus are not implemented.
+## Single-Command Verification (`run_all.py`)
 
-## Features
+Requires Python 3.10+. From the repository root:
 
-| Component | Implementation |
-| --- | --- |
-| Durable pages | Custom fixed-size 4 KiB disk pages; page/slot record identifiers |
-| Page cache | FIFO and LRU replacement, write-back, cache hit/miss and page-I/O counters |
-| Storage formats | Row-oriented and column-oriented record layouts |
-| B+ tree | Equality and inclusive range lookup, node splits, linked leaves, duplicate keys |
-| LSM tree | In-memory write buffer, sorted runs on disk, compaction and restart support |
-| Index strategy | Explicit read/write workload heuristic to select between index types |
-| Blob storage | SHA-256-addressed local binary objects with pluggable codec hook |
-| Query interface | Restricted SQL-like `SELECT` with equality and `BETWEEN` predicates |
-| Validation | Unit/integration tests plus repeatable benchmarks and raw result files |
+```bash
+python run_all.py        # or: python3 run_all.py
+```
+
+This runs:
+1. All **33 automated tests** (M1–M6 unit, concurrency, recovery, distributed, and end-to-end integration tests).
+2. Full **reproducible benchmarks** (5 runs per experiment, seed `302`), exporting `results/summary.json`, `results/raw_trials.csv`, and `results/benchmark_chart.svg`.
+3. The **integrated M1–M6 demonstration** (storage, indexes, ORM, injection rejection, cost-based scan/join plans, TPC-H Q1/Q3/Q6, MVCC conflicts, ARIES crash recovery, Raft leader election, 2PC, failover reads, and exact vector search).
+
+## Features by Milestone
+
+| Milestone | Module | What's Implemented |
+| --- | --- | --- |
+| **M1 — Storage Engine** | `mediadb/storage.py` | Fixed 4 KiB `MDP1` page files, `RecordID(page, slot)`, FIFO/LRU `BufferPool` with write-back & counters, `RowStore`, `ColumnStore` |
+| **M2 — Indexing & Objects** | `mediadb/indexes.py`, `mediadb/objects.py` | `BPlusTree` (equality + range, splits, linked leaves), `LSMTree` (memtable, durable SST runs, compaction), `choose_index(read_fraction >= 0.60)`, SHA-256 `ObjectStore` + pluggable `Codec` hook |
+| **M3 — Query Processing** | `mediadb/query.py` | `MediaAsset` ORM + role-based `MediaSession`, injection-safe parameterized SQL parser, Volcano & vectorized batch operators, `nested_loop` / `hash` / `sort_merge` joins, Lab 6 cost-based optimizer (MCV selectivity), ASCII plan visualization, TPC-H subset (`Q1`, `Q3`, `Q6`) |
+| **M4 — Transactions & Recovery** | `mediadb/transactions.py` | Thread-safe `MVCCStore` (`READ_COMMITTED`, `REPEATABLE_READ` w/ first-committer-wins, `SERIALIZABLE` w/ read-set validation), `LockManager` (S/X locks + DFS wait-for cycle detection & victim abort), persistent `WALRecoveryEngine` (`wal.jsonl`, fuzzy checkpoints, steal/no-force ARIES + CLRs + SHA-256 `AuditLog`) |
+| **M5 — Distributed Layer** | `mediadb/distributed.py` | `RangePartitioner`, `HashPartitioner`, `ConsistentHashRing` (vnodes + replica preference lists), `RaftCluster` (election, AppendEntries, majority commit, leases, partition/heal), `TwoPhaseCommitCoordinator` (presumed abort + crash recovery), persistent exact top-k `VectorStore` (`cosine` & `euclidean`), `ShardedMediaCluster` |
+| **M6 — Integration** | `mediadb/database.py`, `run_all.py`, `docs/FINAL_REPORT.md` | Unified `MediaDatabase` integration hooks, E2E test (`tests/test_e2e.py`), reproducible benchmarks, formal technical report |
+
+*(Optional M7 bonus — ANN/HNSW/IVF/embeddings — is intentionally excluded.)*
 
 ## Architecture
 
 ```text
-Media asset metadata / CLI
-            |
-     MediaDatabase API
-        /       \
-Custom storage  Secondary indexes
-      |         |-- B+ tree (rebuilt on start)
-      |         |-- LSM tree (durable sorted runs)
-      |         `-- Workload selection rule
-      |-- Row store
-      |-- Column store
-      `-- FIFO/LRU buffer pool
-                |
-         4 KiB page files
-
-Other: local content-addressed binary object store + codec extension point
+MediaDB CLI / run_all.py / MediaDatabase API
+ ├── M3 Query: ORM, safe SQL, Volcano/Vectorized, Joins (NLJ/Hash/SMJ), Optimizer, TPC-H
+ ├── M4 Txns:  MVCC (RC/RR/SER), 2PL LockManager (WFG), WAL + ARIES + SHA-256 AuditLog
+ ├── M2 Index: B+ Tree, LSM Tree, auto workload rule, ObjectStore + Codec hook
+ ├── M1 Store: RowStore, ColumnStore, FIFO/LRU BufferPool, 4 KiB MDP1 page files
+ └── M5 Dist:  ConsistentHashRing, RaftCluster, 2PC, exact VectorStore, ShardedMediaCluster
 ```
 
-The engine implements its own storage and indexes; it does **not** use PostgreSQL, SQLite, MySQL, MongoDB, or another DBMS as an implementation dependency. The engine and tests use only Python's standard library.
-
-## Run locally
-
-**Requirements:** Python 3.10 or newer. From the repository root:
+## Individual Commands
 
 ```bash
-python3 --version
 python3 -m unittest discover -s tests -v
+python3 scripts/benchmark.py --records 600 --runs 5 --out results
 python3 -m mediadb --db demo_database demo
 python3 -m mediadb --db demo_database query "SELECT * FROM media WHERE media_id = M002"
-python3 -m mediadb --db demo_database query "SELECT * FROM media WHERE media_id BETWEEN M001 AND M003"
 python3 -m mediadb --db demo_database stats
 ```
 
-Rerun a query after closing the process to check that the data survives a normal restart. B+ tree indexes are rebuilt from durable pages; LSM runs are written to disk.
+## Benchmark Highlights (measured, 600 records, 5 runs)
 
-Additional index example:
+![MediaDB M1-M6 benchmark comparison](results/benchmark_chart.svg)
 
-```bash
-python3 -m mediadb --db demo_database index size_bytes --kind auto --read-fraction 0.9
-python3 -m mediadb --db demo_database query "SELECT * FROM media WHERE size_bytes BETWEEN 1000 AND 2000"
-```
+Full measurements, methodology, trade-offs, rubric coverage matrix, and references are in the **[Final Technical Report](docs/FINAL_REPORT.md)**.
 
-This is a **deliberately limited** SQL-like grammar, not full SQL. See the [architecture notes](docs/ARCHITECTURE.md) for internals and limitations.
-
-## Reproducible benchmarks
-
-```bash
-python3 scripts/benchmark.py --records 600 --runs 5 --out results
-```
-
-The benchmark compares FIFO/LRU behavior, row/column scans, index lookup versus full scan, and isolated B+ tree / LSM tree operations. Every run exports `results/raw_trials.csv`, `results/summary.json`, and an SVG chart with **actual measured timings**.
-
-![MediaDB benchmark comparison](results/benchmark_chart.svg)
-
-Included results describe the execution environment in their metadata, **not** a claim of performance on any particular user's device. See [benchmark methodology](docs/BENCHMARKS.md) for the measured conditions and important fairness caveats.
-
-## Repository layout
+## Repository Layout
 
 ```text
-mediadb/               Storage engine, indexes, object store, database facade and CLI
-scripts/benchmark.py   Benchmark runner and exports
-examples/              Usage examples
- tests/                Automated correctness and integration checks
- docs/                 Architecture, benchmark notes, engineering roadmap
- results/              Example run with raw measurements and charts
+mediadb/               Core DBMS modules (storage, indexes, objects, query, transactions, distributed, database, __main__)
+tests/                 33 automated tests covering M1-M6 (storage, indexes, integration, query, transactions, distributed, e2e)
+scripts/benchmark.py   Reproducible M1-M6 benchmark runner
+run_all.py             Single-command test + benchmark + demo runner
+docs/FINAL_REPORT.md   Formal CSAI 302 final technical report & rubric coverage matrix
+results/               Actual measured outputs (summary.json, raw_trials.csv, benchmark_chart.svg)
 ```
-
-## Known limitations
-
-- Insert/read workflows only; updates, deletion and atomic multi-record commits are not implemented.
-- B+ tree nodes are in memory and rebuilt at startup; LSM sorted runs persist to disk. Their build times are **not** durability-equivalent measurements.
-- The default `IdentityCodec` is **not encryption**. The codec API is an extension point only.
-- No WAL, crash recovery, transaction isolation, concurrency coordination, general JOIN execution, or distributed cluster support.
-- Demo and benchmark metadata are synthetic; no actual copyrighted media is distributed.
-
-See the [engineering roadmap](docs/ROADMAP.md) for possible next steps.
-
-## License
-
-A license has not been selected. Public visibility alone does not grant permission to reuse or redistribute the code; the repository owner can choose a license before accepting contributions.

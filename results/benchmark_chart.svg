@@ -1,34 +1,77 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1050" height="520" viewBox="0 0 1050 520">
-<rect width="100%" height="100%" fill="white"/>
-<text x="30" y="24" font-family="Arial" font-size="18" font-weight="bold">MediaDB measured benchmark (mean ms)</text>
-<text x="10" y="70.5" font-size="12" font-family="Arial">cache_FIFO</text>
-<rect x="250" y="45.0" width="6.7" height="34" fill="#245b88"/>
-<text x="264.7" y="70.5" font-size="12" font-family="Arial">0.781 ms</text>
-<text x="10" y="111.5" font-size="12" font-family="Arial">cache_LRU</text>
-<rect x="250" y="86.0" width="5.7" height="34" fill="#245b88"/>
-<text x="263.7" y="111.5" font-size="12" font-family="Arial">0.663 ms</text>
-<text x="10" y="152.5" font-size="12" font-family="Arial">index_bplus_build</text>
-<rect x="250" y="127.0" width="5.3" height="34" fill="#245b88"/>
-<text x="263.3" y="152.5" font-size="12" font-family="Arial">0.617 ms</text>
-<text x="10" y="193.5" font-size="12" font-family="Arial">index_bplus_read_heavy</text>
-<rect x="250" y="168.0" width="0.5" height="34" fill="#245b88"/>
-<text x="258.5" y="193.5" font-size="12" font-family="Arial">0.058 ms</text>
-<text x="10" y="234.5" font-size="12" font-family="Arial">index_equality</text>
-<rect x="250" y="209.0" width="3.8" height="34" fill="#245b88"/>
-<text x="261.8" y="234.5" font-size="12" font-family="Arial">0.439 ms</text>
-<text x="10" y="275.5" font-size="12" font-family="Arial">index_lsm_build</text>
-<rect x="250" y="250.0" width="36.0" height="34" fill="#245b88"/>
-<text x="294.0" y="275.5" font-size="12" font-family="Arial">4.190 ms</text>
-<text x="10" y="316.5" font-size="12" font-family="Arial">index_lsm_read_heavy</text>
-<rect x="250" y="291.0" width="534.8" height="34" fill="#245b88"/>
-<text x="792.8" y="316.5" font-size="12" font-family="Arial">62.320 ms</text>
-<text x="10" y="357.5" font-size="12" font-family="Arial">scan_equality</text>
-<rect x="250" y="332.0" width="650.0" height="34" fill="#245b88"/>
-<text x="908.0" y="357.5" font-size="12" font-family="Arial">75.742 ms</text>
-<text x="10" y="398.5" font-size="12" font-family="Arial">storage_column_scan_media_type</text>
-<rect x="250" y="373.0" width="11.5" height="34" fill="#245b88"/>
-<text x="269.5" y="398.5" font-size="12" font-family="Arial">1.338 ms</text>
-<text x="10" y="439.5" font-size="12" font-family="Arial">storage_row_scan_media_type</text>
-<rect x="250" y="414.0" width="15.2" height="34" fill="#245b88"/>
-<text x="273.2" y="439.5" font-size="12" font-family="Arial">1.766 ms</text>
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="720" viewBox="0 0 1080 720">
+<rect width="100%" height="100%" fill="#ffffff"/>
+<text x="24" y="28" font-family="Arial, sans-serif" font-size="18" font-weight="bold" fill="#0f172a">MediaDB Engine M1-M6 Benchmark (Mean ms, 5 runs)</text>
+<text x="24" y="45" font-family="Arial, sans-serif" font-size="11" fill="#475569">Pure Python stdlib | deterministic seed=302 | actual measured timings</text>
+<text x="24" y="72" font-family="monospace" font-size="11" fill="#1e293b">m1_cache_FIFO</text>
+<rect x="290" y="59" width="22.9" height="18" rx="2" fill="#1d4ed8"/>
+<text x="320.9" y="72" font-family="Arial, sans-serif" font-size="11" fill="#334155">3.485 ms (p95=3.678)</text>
+<text x="24" y="98" font-family="monospace" font-size="11" fill="#1e293b">m1_cache_LRU</text>
+<rect x="290" y="85" width="20.7" height="18" rx="2" fill="#1d4ed8"/>
+<text x="318.7" y="98" font-family="Arial, sans-serif" font-size="11" fill="#334155">3.151 ms (p95=3.356)</text>
+<text x="24" y="124" font-family="monospace" font-size="11" fill="#1e293b">m1_column_scan_media_type</text>
+<rect x="290" y="111" width="70.2" height="18" rx="2" fill="#1d4ed8"/>
+<text x="368.2" y="124" font-family="Arial, sans-serif" font-size="11" fill="#334155">10.674 ms (p95=30.158)</text>
+<text x="24" y="150" font-family="monospace" font-size="11" fill="#1e293b">m1_row_scan_media_type</text>
+<rect x="290" y="137" width="24.4" height="18" rx="2" fill="#1d4ed8"/>
+<text x="322.4" y="150" font-family="Arial, sans-serif" font-size="11" fill="#334155">3.712 ms (p95=5.256)</text>
+<text x="24" y="176" font-family="monospace" font-size="11" fill="#1e293b">m2_bplus_build</text>
+<rect x="290" y="163" width="4.8" height="18" rx="2" fill="#0f766e"/>
+<text x="302.8" y="176" font-family="Arial, sans-serif" font-size="11" fill="#334155">0.725 ms (p95=0.875)</text>
+<text x="24" y="202" font-family="monospace" font-size="11" fill="#1e293b">m2_bplus_lookup_100q</text>
+<rect x="290" y="189" width="2.0" height="18" rx="2" fill="#0f766e"/>
+<text x="300.0" y="202" font-family="Arial, sans-serif" font-size="11" fill="#334155">0.065 ms (p95=0.073)</text>
+<text x="24" y="228" font-family="monospace" font-size="11" fill="#1e293b">m2_index_equality_40q</text>
+<rect x="290" y="215" width="4.0" height="18" rx="2" fill="#0f766e"/>
+<text x="302.0" y="228" font-family="Arial, sans-serif" font-size="11" fill="#334155">0.611 ms (p95=0.645)</text>
+<text x="24" y="254" font-family="monospace" font-size="11" fill="#1e293b">m2_lsm_build</text>
+<rect x="290" y="241" width="46.5" height="18" rx="2" fill="#0f766e"/>
+<text x="344.5" y="254" font-family="Arial, sans-serif" font-size="11" fill="#334155">7.081 ms (p95=7.347)</text>
+<text x="24" y="280" font-family="monospace" font-size="11" fill="#1e293b">m2_lsm_lookup_100q</text>
+<rect x="290" y="267" width="456.5" height="18" rx="2" fill="#0f766e"/>
+<text x="754.5" y="280" font-family="Arial, sans-serif" font-size="11" fill="#334155">69.462 ms (p95=71.024)</text>
+<text x="24" y="306" font-family="monospace" font-size="11" fill="#1e293b">m2_scan_equality_40q</text>
+<rect x="290" y="293" width="620.0" height="18" rx="2" fill="#0f766e"/>
+<text x="918.0" y="306" font-family="Arial, sans-serif" font-size="11" fill="#334155">94.332 ms (p95=94.675)</text>
+<text x="24" y="332" font-family="monospace" font-size="11" fill="#1e293b">m3_join_hash</text>
+<rect x="290" y="319" width="4.9" height="18" rx="2" fill="#7c3aed"/>
+<text x="302.9" y="332" font-family="Arial, sans-serif" font-size="11" fill="#334155">0.739 ms (p95=0.743)</text>
+<text x="24" y="358" font-family="monospace" font-size="11" fill="#1e293b">m3_join_nested_loop</text>
+<rect x="290" y="345" width="24.5" height="18" rx="2" fill="#7c3aed"/>
+<text x="322.5" y="358" font-family="Arial, sans-serif" font-size="11" fill="#334155">3.732 ms (p95=3.848)</text>
+<text x="24" y="384" font-family="monospace" font-size="11" fill="#1e293b">m3_join_sort_merge</text>
+<rect x="290" y="371" width="5.8" height="18" rx="2" fill="#7c3aed"/>
+<text x="303.8" y="384" font-family="Arial, sans-serif" font-size="11" fill="#334155">0.888 ms (p95=0.919)</text>
+<text x="24" y="410" font-family="monospace" font-size="11" fill="#1e293b">m3_tpch_q1</text>
+<rect x="290" y="397" width="5.1" height="18" rx="2" fill="#7c3aed"/>
+<text x="303.1" y="410" font-family="Arial, sans-serif" font-size="11" fill="#334155">0.781 ms (p95=0.802)</text>
+<text x="24" y="436" font-family="monospace" font-size="11" fill="#1e293b">m3_tpch_q3_hash</text>
+<rect x="290" y="423" width="2.0" height="18" rx="2" fill="#7c3aed"/>
+<text x="300.0" y="436" font-family="Arial, sans-serif" font-size="11" fill="#334155">0.126 ms (p95=0.130)</text>
+<text x="24" y="462" font-family="monospace" font-size="11" fill="#1e293b">m3_tpch_q6</text>
+<rect x="290" y="449" width="2.0" height="18" rx="2" fill="#7c3aed"/>
+<text x="300.0" y="462" font-family="Arial, sans-serif" font-size="11" fill="#334155">0.266 ms (p95=0.275)</text>
+<text x="24" y="488" font-family="monospace" font-size="11" fill="#1e293b">m3_vectorized_select</text>
+<rect x="290" y="475" width="2.0" height="18" rx="2" fill="#7c3aed"/>
+<text x="300.0" y="488" font-family="Arial, sans-serif" font-size="11" fill="#334155">0.165 ms (p95=0.171)</text>
+<text x="24" y="514" font-family="monospace" font-size="11" fill="#1e293b">m3_volcano_select</text>
+<rect x="290" y="501" width="2.0" height="18" rx="2" fill="#7c3aed"/>
+<text x="300.0" y="514" font-family="Arial, sans-serif" font-size="11" fill="#334155">0.118 ms (p95=0.120)</text>
+<text x="24" y="540" font-family="monospace" font-size="11" fill="#1e293b">m4_aries_recovery_30tx</text>
+<rect x="290" y="527" width="2.0" height="18" rx="2" fill="#b45309"/>
+<text x="300.0" y="540" font-family="Arial, sans-serif" font-size="11" fill="#334155">0.213 ms (p95=0.241)</text>
+<text x="24" y="566" font-family="monospace" font-size="11" fill="#1e293b">m4_mvcc_4thread_100tx</text>
+<rect x="290" y="553" width="10.1" height="18" rx="2" fill="#b45309"/>
+<text x="308.1" y="566" font-family="Arial, sans-serif" font-size="11" fill="#334155">1.537 ms (p95=1.706)</text>
+<text x="24" y="592" font-family="monospace" font-size="11" fill="#1e293b">m5_cluster_1shard_60ins</text>
+<rect x="290" y="579" width="72.3" height="18" rx="2" fill="#be123c"/>
+<text x="370.3" y="592" font-family="Arial, sans-serif" font-size="11" fill="#334155">11.001 ms (p95=11.464)</text>
+<text x="24" y="618" font-family="monospace" font-size="11" fill="#1e293b">m5_cluster_3shard_60ins</text>
+<rect x="290" y="605" width="131.9" height="18" rx="2" fill="#be123c"/>
+<text x="429.9" y="618" font-family="Arial, sans-serif" font-size="11" fill="#334155">20.064 ms (p95=22.423)</text>
+<text x="24" y="644" font-family="monospace" font-size="11" fill="#1e293b">m5_vector_exact_cosine_10q</text>
+<rect x="290" y="631" width="136.2" height="18" rx="2" fill="#be123c"/>
+<text x="434.2" y="644" font-family="Arial, sans-serif" font-size="11" fill="#334155">20.717 ms (p95=20.915)</text>
+<text x="24" y="670" font-family="monospace" font-size="11" fill="#1e293b">m5_vector_exact_euclidean_10q</text>
+<rect x="290" y="657" width="72.1" height="18" rx="2" fill="#be123c"/>
+<text x="370.1" y="670" font-family="Arial, sans-serif" font-size="11" fill="#334155">10.969 ms (p95=11.079)</text>
 </svg>

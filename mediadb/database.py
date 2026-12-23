@@ -119,6 +119,47 @@ class MediaDatabase:
             return self.select_range(field, self._literal(field, tokens[7]), self._literal(field, tokens[9]))
         raise ValueError("invalid SQL-like command")
 
+    # ------------------------------------------------------------------
+    # M3-M4 integration hooks on the same MediaDatabase instance
+    # ------------------------------------------------------------------
+
+    def query_safe(self, statement: str, params: dict | None = None, *, vectorized: bool = False) -> list[dict]:
+        """Execute a safe parameterized SELECT query using MediaDB's storage/indexes/vectorized engine."""
+        from .query import MediaAsset, MediaSession, bind_params, parse_safe_select
+
+        parsed = parse_safe_select(statement, SCHEMA)
+        filters = bind_params(parsed["filters"], params)
+        sess = MediaSession(self, role="admin")
+        return sess.query(MediaAsset, *filters, columns=parsed["columns"], use_vectorized=vectorized)
+
+    def explain_select(self, field: str, op: str, value, upper=None) -> str:
+        """Build real table stats from stored rows and return an ASCII cost-based query plan."""
+        from .query import Predicate, choose_scan_plan, collect_table_stats, format_plan
+
+        rows = [row for _, row in self.rows.scan()]
+        stats = collect_table_stats(rows, self.rows.page_file.page_count, self.indexes.keys(), table_name="media")
+        plan = choose_scan_plan(stats, Predicate(field, op, value, upper))
+        return format_plan(plan)
+
+    def session(self, role: str = "admin"):
+        """Return an ORM MediaSession bound to this database instance."""
+        from .query import MediaSession
+
+        return MediaSession(self, role=role)
+
+    def open_tx_layer(self):
+        """Return (MVCCStore, LockManager, WALRecoveryEngine) rooted in this database directory."""
+        from .transactions import LockManager, MVCCStore, WALRecoveryEngine
+
+        if not hasattr(self, "_tx_layer"):
+            initial = {row["media_id"]: row for _, row in self.rows.scan()}
+            self._tx_layer = (
+                MVCCStore(initial),
+                LockManager(),
+                WALRecoveryEngine(initial, directory=self.root / "tx_wal"),
+            )
+        return self._tx_layer
+
     def stats(self) -> dict:
         return {
             "row_buffer": {**self.rows.buffer.stats, "hit_ratio": self.rows.buffer.hit_ratio},
