@@ -107,12 +107,12 @@ def demo_m1() -> None:
         reopened.close()
 
         pf = PageFile(root / "buf.pages")
-        for _ in range(20):
+        for _ in range(50):
             pf.allocate()
         rng = random.Random(302)
-        refs = [rng.choice(list(range(5)) if rng.random() < 0.85 else list(range(5, 20))) for _ in range(200)]
+        refs = [rng.choice(list(range(7)) if rng.random() < 0.85 else list(range(7, 50))) for _ in range(500)]
         for pol in ("FIFO", "LRU"):
-            bp = BufferPool(pf, capacity=4, policy=pol)
+            bp = BufferPool(pf, capacity=5, policy=pol)
             for ref in refs:
                 bp.get(ref)
             print(f"  Policy {pol:<4}: hits={bp.stats['hits']:3d}  misses={bp.stats['misses']:3d}  evictions={bp.stats['evictions']:3d}  hit_ratio={bp.hit_ratio:.2%}")

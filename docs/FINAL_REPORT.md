@@ -88,40 +88,42 @@ Raw records: [results/raw_trials.csv](../results/raw_trials.csv) · Aggregates: 
 
 | Milestone | Experiment | Mean (ms) | Median (ms) | p95 (ms) | Extra Measured Metrics |
 | --- | --- | ---: | ---: | ---: | --- |
-| M1 | `m1_cache_FIFO` | 3.0007 | 2.9212 | 3.2777 | `hit_ratio=0.446`, `disk_reads=277`, `evictions=272` |
-| M1 | `m1_cache_LRU` | 3.0383 | 2.9270 | 3.5406 | `hit_ratio=0.468`, `disk_reads=266`, `evictions=261` |
-| M1 | `m1_column_scan_media_type` | 1.6000 | 1.5860 | 1.6712 | `disk_reads=0` (warm cache, single column file) |
-| M1 | `m1_row_scan_media_type` | 2.6960 | 2.3343 | 4.1367 | `disk_reads=32`, `evictions=32` |
-| M2 | `m2_bplus_build` | 0.7148 | 0.6773 | 0.8612 | `node_count=121` (in-memory) |
-| M2 | `m2_lsm_build` | 7.2380 | 7.1956 | 7.7555 | `index_bytes=9,382 B` (durable SSTables) |
-| M2 | `m2_bplus_lookup_100q` | 0.0653 | 0.0630 | 0.0734 | In-memory leaf traversal |
-| M2 | `m2_lsm_lookup_100q` | 73.2305 | 70.2755 | 86.1140 | Multi-run JSON SSTable reads |
-| M2 | `m2_bplus_write_heavy_200ops` | 0.2291 | 0.2222 | 0.2567 | `node_count=40` (90% writes / 10% reads) |
-| M2 | `m2_lsm_write_heavy_200ops` | 3.7196 | 3.7275 | 3.8659 | `index_bytes=3,122 B` (flushed to disk) |
-| M2 | `m2_index_equality_40q` | 0.8695 | 0.6441 | 1.8104 | `disk_reads=30`, `evictions=30` (**~116× faster mean vs scan**) |
-| M2 | `m2_scan_equality_40q` | 100.9794 | 96.2810 | 115.4685 | `disk_reads=1,279`, `evictions=1,279` |
-| M3 | `m3_volcano_select` | 0.1156 | 0.1155 | 0.1175 | Row-at-a-time iterator |
-| M3 | `m3_vectorized_select` | 0.1679 | 0.1706 | 0.1715 | Pure-Python batch list slicing (no SIMD) |
-| M3 | `m3_join_nested_loop` | 3.7322 | 3.7295 | 3.7729 | $O(\|L\|\cdot\|R\|)$ at 300×300 |
-| M3 | `m3_join_hash` | 0.7404 | 0.7413 | 0.7448 | **~5.0× faster** than nested loop |
-| M3 | `m3_join_sort_merge` | 0.8882 | 0.8878 | 0.8955 | **~4.2× faster** than nested loop |
-| M3 | `m3_tpch_q1` | 0.9888 | 0.8363 | 1.3826 | Verified exact vs naive reference oracle |
-| M3 | `m3_tpch_q3_hash` | 0.1474 | 0.1507 | 0.1710 | Verified exact vs oracle (NLJ = Hash = SMJ) |
-| M3 | `m3_tpch_q6` | 0.2883 | 0.2774 | 0.3375 | Verified exact vs naive reference oracle |
-| M4 | `m4_mvcc_4thread_100tx` | 1.5195 | 1.4681 | 1.6866 | `mean_tps=66,009.28 tx/s` |
-| M4 | `m4_deadlock_detect_abort` | 0.1838 | 0.1708 | 0.2503 | 2-thread cycle detected, youngest victim aborted |
-| M4 | `m4_aries_recovery_30tx` | 0.2305 | 0.2079 | 0.3005 | Analysis + Redo + Undo/CLR recovery |
-| M5 | `m5_2pc_real_shard_tx` | 12.4880 | 12.2552 | 13.4579 | Atomic cross-shard commit on real `MediaDatabase` files |
-| M5 | `m5_cluster_1shard_60ins` | 11.7708 | 11.3957 | 12.6497 | `mean_tps=5,112.4 tx/s` (RF=1) |
-| M5 | `m5_cluster_3shard_60ins` | 34.2314 | 26.0726 | 55.7854 | `mean_tps=2,018.1 tx/s` (RF=2 + Raft coordination) |
-| M5 | `m5_vector_exact_cosine_10q` | 20.6808 | 20.6728 | 20.8023 | `mean_qps=483.54 q/s` (600×16-d exact) |
-| M5 | `m5_vector_exact_euclidean_10q` | 11.0938 | 11.0693 | 11.3850 | `mean_qps=901.62 q/s` (600×16-d exact) |
-| M6 | `m6_e2e_workflow_40rows` | 17.2937 | 16.8792 | 18.5863 | Insert → B+ index → SQL → tx_write/commit |
+| M1 | `m1_cache_FIFO` | 3.5157 | 3.0744 | 5.2430 | `hit_ratio=0.446`, `disk_reads=277`, `evictions=272` |
+| M1 | `m1_cache_LRU` | 4.4669 | 4.3863 | 7.1579 | `hit_ratio=0.468`, `disk_reads=266`, `evictions=261` |
+| M1 | `m1_column_scan_media_type` | 1.8203 | 1.7543 | 2.3115 | `disk_reads=0` (warm cache, single column file) |
+| M1 | `m1_row_scan_media_type` | 2.9350 | 3.0300 | 3.6312 | `disk_reads=32`, `evictions=32` |
+| M2 | `m2_bplus_build` | 0.7205 | 0.6745 | 0.8902 | `node_count=121` (in-memory) |
+| M2 | `m2_lsm_build` | 7.4429 | 7.6583 | 8.2084 | `index_bytes=9,382 B` (durable SSTables) |
+| M2 | `m2_bplus_lookup_100q` | 0.0664 | 0.0631 | 0.0790 | In-memory leaf traversal |
+| M2 | `m2_lsm_lookup_100q` | 72.4383 | 72.8613 | 76.0042 | Multi-run JSON SSTable reads |
+| M2 | `m2_bplus_write_heavy_200ops` | 0.2267 | 0.2228 | 0.2463 | `node_count=40` (90% writes / 10% reads) |
+| M2 | `m2_lsm_write_heavy_200ops` | 3.9199 | 3.8359 | 4.5511 | `index_bytes=3,122 B` (flushed to disk) |
+| M2 | `m2_index_equality_40q` | 0.6321 | 0.6358 | 0.6500 | `disk_reads=30`, `evictions=30` (**~153× faster mean vs scan**) |
+| M2 | `m2_scan_equality_40q` | 96.7992 | 96.2197 | 101.1352 | `disk_reads=1,279`, `evictions=1,279` |
+| M3 | `m3_volcano_select` | 0.1208 | 0.1223 | 0.1229 | Row-at-a-time iterator |
+| M3 | `m3_vectorized_select` | 0.1802 | 0.1800 | 0.1923 | Pure-Python batch list slicing (no SIMD) |
+| M3 | `m3_join_nested_loop` | 3.7483 | 3.7434 | 3.8274 | $O(\|L\|\cdot\|R\|)$ at 300×300 |
+| M3 | `m3_join_hash` | 0.7433 | 0.7425 | 0.7533 | **~5.0× faster** than nested loop |
+| M3 | `m3_join_sort_merge` | 0.8927 | 0.8963 | 0.9058 | **~4.2× faster** than nested loop |
+| M3 | `m3_tpch_q1` | 0.8827 | 0.8681 | 1.0394 | Verified exact vs naive reference oracle |
+| M3 | `m3_tpch_q3_hash` | 0.1394 | 0.1403 | 0.1475 | Verified exact vs oracle (NLJ = Hash = SMJ) |
+| M3 | `m3_tpch_q6` | 0.2776 | 0.2764 | 0.2901 | Verified exact vs naive reference oracle |
+| M4 | `m4_mvcc_4thread_100tx` | 1.7809 | 1.7861 | 2.1672 | `mean_tps=57,295.64 tx/s` |
+| M4 | `m4_deadlock_detect_abort` | 0.2290 | 0.2009 | 0.3208 | 2-thread cycle detected, youngest victim aborted |
+| M4 | `m4_aries_recovery_30tx` | 0.2158 | 0.2070 | 0.2347 | Analysis + Redo + Undo/CLR recovery |
+| M5 | `m5_2pc_real_shard_tx` | 13.6310 | 12.9921 | 15.3707 | Atomic cross-shard commit on real `MediaDatabase` files |
+| M5 | `m5_cluster_1shard_60ins` | 11.1950 | 11.1553 | 11.4834 | `mean_tps=5,361.0 tx/s` (RF=1) |
+| M5 | `m5_cluster_3shard_60ins` | 19.3107 | 19.4025 | 19.5035 | `mean_tps=3,107.52 tx/s` (RF=2 + Raft coordination) |
+| M5 | `m5_vector_exact_cosine_10q` | 21.7243 | 21.2535 | 22.7852 | `mean_qps=460.84 q/s` (600×16-d exact) |
+| M5 | `m5_vector_exact_euclidean_10q` | 11.5886 | 11.0864 | 12.5609 | `mean_qps=866.0 q/s` (600×16-d exact) |
+| M6 | `m6_e2e_workflow_40rows` | 19.9262 | 17.7741 | 25.0707 | Insert → B+ index → SQL → tx_write/commit |
+| Bonus | `m7_exact_cosine_4q` | 4.8132 | 4.8067 | 4.9363 | Exact cosine baseline (`k=10`, 24-d) |
+| Bonus | `m7_ivf_ann_nprobe2_4q` | 1.4930 | 1.4776 | 1.5552 | IVF ANN `nprobe=2` (**~3.2× faster** than exact) |
 
 ### Additional Measured Indicators
 - **Optimizer Estimated vs. Measured Comparison (`summary.json`):**
-  - Selective `media_id = 'M0000100'`: chose `IndexScan` (`est_rows=1`, `est_cost=4.512`, measured `0.0289 ms`).
-  - Common `media_type = 'video'`: chose `SeqScan` (`est_rows=200`, `est_cost=36.0`, measured seq `2.4098 ms` vs index `1.6275 ms` — illustrates why cost units are relative estimates rather than exact ms, especially with a hot cache).
+  - Selective `media_id = 'M0000100'`: chose `IndexScan` (`est_rows=1`, `est_cost=4.512`, measured `0.0294 ms`).
+  - Common `media_type = 'video'`: chose `SeqScan` (`est_rows=200`, `est_cost=36.0`, measured seq `2.4875 ms` vs index `1.6274 ms` — illustrates why cost units are relative estimates rather than exact ms, especially with a hot cache).
 - **Consistent Hashing vs. Hash Modulo Rebalance (2,000 keys, 4 → 5 shards):** `17.35%` moved vs `79.90%` moved.
 - **Raft Failover Election Latency:** `277` simulated clock ticks (with `election_timeout=(150, 300)`).
 - **Automated Test Suite:** `python3 -m unittest discover -s tests -v` → **38 / 38 passing** in `0.408 s` (includes 3 Bonus M7 tests).
@@ -156,8 +158,8 @@ Raw records: [results/raw_trials.csv](../results/raw_trials.csv) · Aggregates: 
   - **Honest limitations:** WAL stores physical JSON record images keyed by `media_id` rather than byte-level physiological slotted-page deltas; `_materialize_records()` rewrites page/column/index files atomically on commit/recovery (simple and bug-free for course scale, though $O(N)$ per update — a production engine would use in-place slot updates and incremental index maintenance).
 - **Optimistic MVCC vs. Pessimistic Strict 2PL:** `MediaDatabase.tx_begin(..., locking=False)` defaults to optimistic MVCC (enabling interleaved same-thread `WriteConflict` tests and non-blocking snapshots), while `locking=True` engages `LockManager` S/X strict 2PL with deadlock detection.
 - **Other honest findings:**
-  - In pure Python without SIMD/NumPy, `m3_vectorized_select` (`0.168 ms`) is slightly slower than `m3_volcano_select` (`0.116 ms`) due to per-batch list allocation overhead.
-  - `m2_lsm_build` (`7.238 ms`) vs `m2_bplus_build` (`0.715 ms`) is **not** durability-equivalent (LSM flushes JSON SSTables to disk; B+ Tree is in-memory).
+  - In pure Python without SIMD/NumPy, `m3_vectorized_select` (`0.180 ms`) is slightly slower than `m3_volcano_select` (`0.121 ms`) due to per-batch list allocation overhead.
+  - `m2_lsm_build` (`7.443 ms`) vs `m2_bplus_build` (`0.721 ms`) is **not** durability-equivalent (LSM flushes JSON SSTables to disk; B+ Tree is in-memory).
   - Default `IdentityCodec` in `ObjectStore` is an extension hook only, **not** cryptographic encryption.
 
 ### Bugs Caught & Fixed During Validation
@@ -173,13 +175,13 @@ Raw records: [results/raw_trials.csv](../results/raw_trials.csv) · Aggregates: 
 | --- | --- | ---: | --- | --- |
 | **M1 (15)** | Custom persistent storage | 5 | `mediadb/storage.py` (`PageFile`, `RowStore`) | `tests/test_storage.py::test_restart_preserves_rows_and_rids` |
 | **M1** | Buffer pool (LRU & FIFO) | 3 | `mediadb/storage.py` (`BufferPool`) | `test_lru_vs_fifo_eviction`, `hit_ratio` (LRU `0.468` vs FIFO `0.446`) |
-| **M1** | Row & column layouts | 3 | `RowStore`, `ColumnStore` | `test_column_projection_restart`, `m1_column_scan` `1.600 ms` vs row `2.696 ms` |
+| **M1** | Row & column layouts | 3 | `RowStore`, `ColumnStore` | `test_column_projection_restart`, `m1_column_scan` `1.820 ms` vs row `2.935 ms` |
 | **M1** | Testing & measurements | 4 | `scripts/benchmark.py` (`m1_*`) | `summary.json` incl. `hit_ratio`, `disk_reads`, `evictions` |
 | **M2 (15)** | B+ Tree eq/range on storage | 5 | `mediadb/indexes.py` (`BPlusTree`) | `test_bplus_multi_level_random_keys`, `test_integration.py` |
 | **M2** | LSM Tree write-oriented index | 4 | `mediadb/indexes.py` (`LSMTree`) | `test_lsm_flush_compaction_and_restart`, `index_bytes=9,382 B` |
 | **M2** | Workload-based choice | 2 | `choose_index(read_fraction >= 0.60)` | `test_automatic_index_selection` |
 | **M2** | Object storage & encryption hook | 1 | `mediadb/objects.py` (`ObjectStore`, `Codec`) | `test_object_store_and_codec_hook` |
-| **M2** | Correctness & perf vs full scan | 3 | `m2_*` read & write-heavy | `0.870 ms` indexed vs `100.979 ms` scan; `m2_*_write_heavy_200ops` |
+| **M2** | Correctness & perf vs full scan | 3 | `m2_*` read & write-heavy | `0.632 ms` indexed vs `96.799 ms` scan; `m2_*_write_heavy_200ops` |
 | **M3 (20)** | Safe query / ORM interface | 3 | `MediaSession`, `parse_safe_select` | `test_orm_safe_queries_and_roles`, `test_safe_sql_rejects_injection_payloads` |
 | **M3** | Vectorized SELECT | 4 | `VectorScan`, `VectorFilter`, `VectorProject` | `test_vectorized_matches_volcano_row_execution` |
 | **M3** | ≥ 2 Join algorithms compared | 6 | `nested_loop_join`, `hash_join`, `sort_merge_join` | `test_all_three_joins_agree_including_duplicates`, `m3_join_*` |
@@ -189,11 +191,11 @@ Raw records: [results/raw_trials.csv](../results/raw_trials.csv) · Aggregates: 
 | **M4 (20)** | Transactions & MVCC | 7 | `MVCCStore` + `MediaDatabase.tx_*` | `test_mvcc_*`, `test_integrated_db_tx_commit_abort_recovery_and_restart` |
 | **M4** | WAL & ARIES crash recovery | 5 | `WALRecoveryEngine`, `AuditLog` + `_materialize_records()` | `test_aries_*` + restart SQL/index verification |
 | **M4** | Locks & deadlock detection | 4 | `LockManager`, `has_cycle`, `find_cycle` | `test_lock_manager_deadlock_victim_abort`, `m4_deadlock_detect_abort` |
-| **M4** | Concurrency tests & timing | 4 | `m4_mvcc_4thread_100tx` | `1.520 ms`, `66,009.28 tx/s`, invariant preserved |
+| **M4** | Concurrency tests & timing | 4 | `m4_mvcc_4thread_100tx` | `1.781 ms`, `57,295.64 tx/s`, invariant preserved |
 | **M5 (20)** | Sharding & replication | 4 | `RangePartitioner`, `HashPartitioner`, `ConsistentHashRing` | `test_sharding_strategies_and_replication_preference_list`, `17.35%` vs `79.90%` |
 | **M5** | Raft consistency | 4 | `RaftCluster`, `RaftNode` | `test_raft_election_replication_failover_and_partition`, `277` failover ticks |
 | **M5** | Distributed commit (2PC) | 4 | `TwoPhaseCommitCoordinator` + `MediaDBShardParticipant` | `test_two_phase_commit_and_crash_scenarios`, `test_real_mediadb_shard_2pc_commit_abort_crash_and_restart` |
-| **M5** | Exact vector-search baseline | 4 | `VectorStore` (`cosine` & `euclidean`) | `test_exact_vector_search_baseline_and_persistence`, `qps=483.5` / `901.6` |
+| **M5** | Exact vector-search baseline | 4 | `VectorStore` (`cosine` & `euclidean`) | `test_exact_vector_search_baseline_and_persistence`, `qps=460.8` / `866.0` |
 | **M5** | Failure & performance tests | 4 | `ShardedMediaCluster`, `m5_*` benchmarks | `test_sharded_media_cluster_replication_and_failover`, `m5_2pc_real_shard_tx` |
 | **M6 (10)** | Integrated end-to-end system | 3 | `run_all.py`, `tests/test_e2e.py`, `MediaDatabase` | `test_full_pipeline_m1_through_m6` (restart + real shard 2PC) |
 | **M6** | Reproducibility | 2 | `README.md`, `run_all.py`, `scripts/benchmark.py` | Clean single-command run, zero external deps |
@@ -210,7 +212,7 @@ Recorded from the repository's Git commit history (`git log --format="%h %an <%a
 
 - **Mohamed Abdelwahab (`Mohamed-Abdelwahab11`, `mohamedabdelwahablink1@gmail.com`)** — sole repository author recorded in Git:
   - Commit `35a3897` (Nov 21, 2026): Initial M1–M2 prototype (`mediadb/storage.py`, `mediadb/indexes.py`, `mediadb/objects.py`, `mediadb/database.py`, `mediadb/__main__.py`, tests, initial benchmarks, docs).
-  - Branch `complete-m3-m6` (Dec 23, 2026): M3–M6 implementation (`mediadb/query.py`, `mediadb/transactions.py`, `mediadb/distributed.py`), MVCC/WAL/storage/index integration, real `MediaDatabase` shard 2PC integration, independent TPC-H verification, extended benchmark metrics, `run_all.py`, and this report.
+  - Branch `complete-m3-m6` (Dec 23, 2026): M3–M6 implementation (`mediadb/query.py`, `mediadb/transactions.py`, `mediadb/distributed.py`), MVCC/WAL/storage/index integration, real `MediaDatabase` shard 2PC integration, independent TPC-H verification, Bonus M7 (`mediadb/ann.py`, `tests/test_ann_bonus.py`), interactive `demo.py`, Arabic discussion guide (`docs/DISCUSSION_GUIDE_AR.md`), extended benchmark metrics, `run_all.py`, and this report.
   - *Note for team submission:* If additional team members contributed outside Git, append their names and verified module responsibilities here before final submission.
 
 ---
